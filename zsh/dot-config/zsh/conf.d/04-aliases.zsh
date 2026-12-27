@@ -32,7 +32,7 @@ alias zshconfig='nvim ~/.config/zsh'
 alias reload='source ~/.zshrc && echo "ZSH config reloaded"'
 
 # neovim profiles
-alias lzv='NVIM_APPNAME=nvim-lazyvim nvim'
+# alias lzv='NVIM_APPNAME=nvim-lazyvim nvim'
 alias asv='NVIM_APPNAME=nvim-astro nvim'
 alias ksv='NVIM_APPNAME=nvim-kickstart nvim'
 
