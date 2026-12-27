@@ -1,23 +1,24 @@
-# eza (ls replacement)
-alias ls='eza --icons'
+# Replacements for standard commands.
+# Skipped under Claude Code (CLAUDECODE=1): the tools take different flags
+# than the originals, and eza without a path reads names from stdin, so a
+# plain `ls` in the agent's shell hangs or prints nothing.
+if [[ -z $CLAUDECODE ]]; then
+  alias ls='eza --icons'
+  alias cat='bat'
+  alias grep='rg --color=auto'
+  alias diff='diff --color=auto'
+  alias df='df -h'
+  alias du='dust'
+  alias top='btop'
+  alias vim='nvim'
+fi
+
+# eza
 alias l='eza -lh --git --icons'
 alias ll='eza -lh --git --icons'
 alias la='eza -lah --git --icons'
 alias lt='eza --tree --icons'
 compdef eza=ls
-
-# bat (cat replacement)
-alias cat='bat'
-
-# core utils
-alias grep='rg --color=auto'
-alias diff='diff --color=auto'
-alias df='df -h'
-alias du='dust'
-
-# system
-alias top='btop'
-alias vim='nvim'
 
 # navigation
 alias -- -='cd -'
