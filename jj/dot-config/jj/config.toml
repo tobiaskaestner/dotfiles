@@ -6,9 +6,118 @@ email = "tobias.kaestner@inovex.de"
 
 [ui]
 editor = "vim"
+# Diff selection (split, squash -i, diffedit, commit -i, restore -i) and
+# `jj resolve` both run in nvim; see [merge-tools.*] below.
+diff-editor = "hunk"
+merge-editor = "diffconflicts"
+# hunk shows the changes itself; jj's JJ-INSTRUCTIONS file would only add a
+# fake changed file to the tree.
+diff-instructions = false
+
+[colors]
+"diff added token" = { bg = "#1f3d1f", underline = false }
+"diff removed token" = { bg = "#4a1f1f", underline = false }
+
+
+
+# Both tools run a nested nvim with the nvim-lazyvim-jj profile (the jj
+# workspace of nvim-lazyvim that has hunk.nvim and jj-diffconflicts),
+# wherever jj runs (plain `nvim` is a different config). They end with
+# :qa / :cq, so they must never be handed to a host nvim: the profile's
+# flatten never forwards an nvim started with -c. NVIM_TOOL tells that
+# config it is a throwaway tool instance (no session saving etc.).
+[merge-tools.hunk]
+program = "env"
+edit-args = [
+  "NVIM_APPNAME=nvim-lazyvim-jj", "NVIM_TOOL=hunk",
+  "nvim", "-c", "HunkDiffEditor $left $right $output",
+]
+
+# Needs ui.conflict-marker-style = "diff" (jj's default).
+[merge-tools.diffconflicts]
+program = "env"
+merge-args = [
+  "NVIM_APPNAME=nvim-lazyvim-jj", "NVIM_TOOL=diffconflicts",
+  "nvim",
+  "-c", "let g:jj_diffconflicts_marker_length=$marker_length",
+  "-c", "JJDiffConflicts!",
+  "$output", "$base", "$left", "$right",
+]
+merge-tool-edits-conflict-markers = true
 
 [aliases]
 prs = ["log","-r","ancestors(trunk(), 20) & merges()","-n","6"]
+log2 = ["log", "-T", "builtin_log_compact"]
+# jj stacks [PATTERN] [LOG-OPTIONS], e.g. `jj tips 'akurz/*' -n 20`:
+# log of the stacks() / stack_tips() revset aliases. A first argument that
+# doesn't start with "-" is the bookmark pattern (default: all); the rest
+# goes to jj log.
+stacks = ["util", "exec", "--", "bash", "-c", '''
+p='*'; [[ $# -gt 0 && $1 != -* ]] && { p=$1; shift; }
+exec jj log -r "stacks(\"$p\")" "$@"
+''', "jj-stacks"]
+tips = ["util", "exec", "--", "bash", "-c", '''
+p='*'; [[ $# -gt 0 && $1 != -* ]] && { p=$1; shift; }
+exec jj log -r "stack_tips(\"$p\")" "$@"
+''', "jj-tips"]
+# jj aliases [CONFIG-LIST-OPTIONS]: names of the command, revset and
+# template aliases with the config file each comes from, e.g.
+# `jj aliases --include-overridden` or `jj aliases --include-defaults`.
+aliases = ["util", "exec", "--", "bash", "-c", '''
+for s in aliases revset-aliases template-aliases; do
+  printf '\e[1m%s\e[0m\n' "$s"
+  jj config list "$s" --no-pager "$@" \
+    -T 'separate("  ", "  " ++ name.remove_prefix("'"$s"'."), "(" ++ source ++ ")") ++ "\n"'
+done
+''', "jj-aliases"]
 
 [revset-aliases]
 'landed(n)' = "ancestors(trunk(), n) & merges()"
+"unmerged(p)" = "remote_bookmarks(p) ~ ::trunk()"
+# Unmerged remote bookmarks and how they relate to trunk(); p is a
+# bookmark-name pattern (e.g. "akurz/*"), no argument means all of them.
+# stacks: every commit of each stack, plus its fork point and trunk().
+# stack_tips: just the bookmark tips and fork points (jj elides the rest).
+"unmerged()" = "unmerged(*)"
+"stacks(p)" = "trunk() | (trunk()..unmerged(p)) | (trunk()..unmerged(p))-"
+"stacks()" = "stacks(*)"
+"stack_tips(p)" = "trunk() | unmerged(p) | roots(trunk()..unmerged(p))-"
+"stack_tips()" = "stack_tips(*)"
+
+# `jj log` defaults to one line per change. log_oneline is jj's
+# builtin_log_oneline (as of 0.47) with a date-only timestamp; the global
+# format_timestamp stays untouched, so `jj show` / evolog keep the time.
+# Get the two-line view back with `jj log2`.
+[templates]
+log = "log_oneline"
+
+[template-aliases]
+'format_date(timestamp)' = 'timestamp.local().format("%Y-%m-%d")'
+'log_oneline' = 'log_oneline(self)'
+'log_oneline(commit)' = '''
+if(commit.root(),
+  format_root_commit(commit),
+  label(
+    separate(" ",
+      if(commit.current_working_copy(), "working_copy"),
+      if(commit.immutable(), "immutable", "mutable"),
+      if(commit.conflict(), "conflicted"),
+    ),
+    separate(" ",
+      format_short_change_id_with_change_offset(commit),
+      format_short_signature_oneline(commit.author()),
+      format_date(commit_timestamp(commit)),
+      format_commit_bookmarks(commit),
+      format_commit_tags(commit),
+      format_commit_working_copies(commit),
+      format_short_commit_id(commit.commit_id()),
+      format_commit_labels(commit),
+      if(config("ui.show-cryptographic-signatures").as_boolean(),
+        format_short_cryptographic_signature(commit.signature())
+      ),
+      if(commit.empty(), empty_commit_marker),
+      format_commit_description_summary(commit),
+    ) ++ "\n",
+  )
+)
+'''
