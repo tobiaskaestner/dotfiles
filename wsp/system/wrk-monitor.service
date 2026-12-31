@@ -1,5 +1,7 @@
 [Unit]
 Description=Check disk space and memory for the workspaces (only reports)
+# Also when the stick is mounted, see [Install]: otherwise the old warning stays up to 10 minutes
+After=wrk-z-builds.mount
 
 [Service]
 Type=oneshot
@@ -9,3 +11,6 @@ Environment=DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/@UID@/bus XDG_RUNTIME_D
 ExecStart=/usr/bin/bash @HOME@/.local/bin/wsp-monitor
 Nice=10
 IOSchedulingClass=idle
+
+[Install]
+WantedBy=wrk-z-builds.mount

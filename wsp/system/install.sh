@@ -44,6 +44,8 @@ for f in wrk*.target wrk*.service wrk*.timer; do
 done
 command -v restorecon > /dev/null && restorecon /etc/systemd/system/wrk* /etc/fstab
 systemctl daemon-reload
+# Run the monitor each time the stick is mounted, too
+systemctl enable wrk-monitor.service
 # The folder for temporary files is in use now: empty it only after the next restart
 touch /run/wrk-tmp-clean.done
 systemctl start wrk.target
