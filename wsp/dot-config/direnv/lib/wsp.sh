@@ -3,7 +3,7 @@
 # Loads the profile that WS_PROFILE names ("<workspace>:<profile>", set by wsp).
 # direnv removes all of it again when the profile changes or the folder is left.
 #
-#   <workspace>/claude/wsp.conf            settings of the workspace
+#   <workspace>/.wsp-hub/config            settings of the workspace
 #   <workspace>/claude/<profile>/profile   settings of the profile: checkout=<folder>,
 #                                          manifest=<folder> if west should use another one,
 #                                          or workon="<repository>...", see below
@@ -19,6 +19,7 @@
 # workon= are worktrees, all others are copies that share their data with those in <workspace> (btrfs). There,
 # checkout= is the main repository of the stream and manifest= the one whose west.yml is used. Its variants
 # have such a workspace, too. wsp creates it at the first use.
+# like=<profile>: starts where that one is, and uses its Python environment if it has none of its own.
 
 wsp_stream() { # <workspace> <profile>: the profile that a variant belongs to
 	if [[ ! -f $1/claude/$2/profile && $2 =~ ^(.+)-(review|demo-iteration-[0-9]+)$ ]]; then echo "${BASH_REMATCH[1]}"; else echo "$2"; fi
@@ -32,12 +33,12 @@ wsp_variant_checkout() { # <variant> <checkout of its stream>: beside the other 
 }
 
 use_wsp() {
-	local main='' worktrees='' stream workon='' space=''
+	local main='' worktrees='' stream workon='' space='' like='' env_of
 	local ws=$PWD name=${PWD##*/} spaces='' p dir checkout='' manifest='' builds venv d
 	local builds_root tmp_root ccache_base ccache_size
 	. "${XDG_CONFIG_HOME:-$HOME/.config}/wsp/settings"
 	export WSP_ROOT=$ws WSP_ACTIVE="$name:-"
-	watch_file claude/wsp.conf
+	watch_file .wsp-hub/config
 
 	# No profile, or one of another workspace
 	[[ ${WS_PROFILE:-} == "$name:"* ]] || return 0
@@ -50,7 +51,7 @@ use_wsp() {
 		return 1
 	fi
 	profile_env() { :; }
-	[[ ! -f claude/wsp.conf ]] || . claude/wsp.conf
+	[[ ! -f .wsp-hub/config ]] || . .wsp-hub/config
 	. "$dir/profile"
 	if [[ -n $workon ]]; then
 		space=$spaces/$p
@@ -111,10 +112,11 @@ use_wsp() {
 	export CCACHE_BASEDIR=$ccache_base CCACHE_NOHASHDIR=1
 
 	# Python
-	venv=$ws/.venv
-	if [[ -f $dir/requirements.txt ]]; then
-		if [[ -x $ws/.venvs/$stream/bin/python ]]; then venv=$ws/.venvs/$stream
-		else log_error "wsp: the Python environment is missing, using .venv. Run: wsp venv $stream"; fi
+	venv=$ws/.venv env_of=$stream
+	[[ -z $like || -f $dir/requirements.txt ]] || env_of=$like
+	if [[ -f $ws/claude/$env_of/requirements.txt ]]; then
+		if [[ -x $ws/.venvs/$env_of/bin/python ]]; then venv=$ws/.venvs/$env_of
+		else log_error "wsp: the Python environment is missing, using .venv. Run: wsp venv $env_of"; fi
 	fi
 	export VIRTUAL_ENV=$venv
 	PATH_add "$venv/bin"

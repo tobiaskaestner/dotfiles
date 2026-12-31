@@ -1,80 +1,84 @@
 #!/usr/bin/python3 -I
-"""Web server for the docs builds of a workspace, started by "wsp serve-docs".
+"""Web server for folders with HTML pages, started by "wsp serve-docs".
 
-wsp-serve-docs <workspace> <start page> <port, or 0> <stream>...
+wsp-serve-docs <port, or 0> <base folder> <folder in it>...
 
-builds/docs/<stream> are the docs builds, demos/<stream>/<iteration> the demos: their docs are in
-docs/, other pages in pages/<name>/. "/" is a list of both, made new for each request.
-Only this machine can open the pages.
+It searches the folders for the marker file ".serve-docs". Whatever builds the pages puts it beside their
+index.html, new after each build: its date is the date of the build. Its first line is the title in the
+list; if it is empty, the title is the one of index.html. "/" is the list, made new for each request.
+The server only opens files in the folders of the command line, and only for this machine.
 """
 import html
 import http.server
 import io
+import os
+import re
 import sys
 import time
 from pathlib import Path
-from urllib.parse import quote
+from urllib.parse import quote, unquote
 
 FIRST_PORT = 8800
+MARKER = ".serve-docs"
 
-workspace, start, port, streams = Path(sys.argv[1]), sys.argv[2], int(sys.argv[3]), sys.argv[4:]
-root, demos = workspace / "builds/docs", workspace / "demos"
+port, base, folders = int(sys.argv[1]), Path(sys.argv[2]).resolve(), sys.argv[3:]
 
 STYLE = """
 :root { color-scheme: light dark }
-body { font: 16px/1.5 system-ui, sans-serif; max-width: 40rem; margin: 3rem auto; padding: 0 1rem }
-li { display: flex; justify-content: space-between; padding: .5rem 0; border-top: 1px solid #8884 }
-ul { padding: 0 } span { opacity: .65 } b { font-weight: normal } nav a { margin-left: 1rem }
+body { font: 16px/1.5 system-ui, sans-serif; max-width: 46rem; margin: 3rem auto; padding: 0 1rem }
+li { display: flex; justify-content: space-between; gap: 1rem; padding: .5rem 0; border-top: 1px solid #8884 }
+ul { padding: 0 } small { opacity: .65; display: block } time { opacity: .65; white-space: nowrap }
 """
 
 
-def demo_rows() -> list[str]:
-    rows = []
-    for demo in sorted(demos.glob("*/*/")):
-        name = f"{demo.parent.name}/{demo.name}"
-        # docs/ of a demo is what the first folder of the start page is in a build
-        pages = [("docs", demo / "docs" / start.partition("/")[2])]
-        pages += [(p.parent.name, p) for p in sorted(demo.glob("pages/*/index.html"))]
-        links = [f'<a href="{quote("/demos/" + str(p.relative_to(demos)))}">{html.escape(text)}</a>'
-                 for text, p in pages if p.is_file()]
-        if links:
-            rows.append(f"<li><b>{html.escape(name)}</b> <nav>{' '.join(links)}</nav></li>")
-    return rows
+def marked(folder: Path) -> list[Path]:
+    found = []
+    for path, dirs, files in os.walk(folder):
+        if MARKER in files:
+            found.append(Path(path))
+            dirs.clear()  # nothing to search below a marker
+        dirs.sort()
+    return found
+
+
+def title(page: Path) -> str:
+    text = (page / MARKER).read_text(errors="replace").strip()
+    if text:
+        return text.splitlines()[0]
+    try:
+        with open(page / "index.html", errors="replace") as f:
+            m = re.search(r"<title>(.*?)</title>", f.read(20000), re.S)
+    except OSError:
+        m = None
+    return html.unescape(m[1]).strip() if m else page.name
 
 
 def index() -> bytes:
-    built = {p.name for p in root.iterdir() if p.is_dir()} if root.is_dir() else set()
-    rows = []
-    for name in sorted(built | set(streams)):
-        page = root / name / start
-        if page.is_file():
-            # Sphinx writes the start page only if it changed, but its search index each time
-            date = max(f.stat().st_mtime for f in page.parent.iterdir() if f.is_file())
-            info = time.strftime("built %Y-%m-%d %H:%M", time.localtime(date))
-        else:
-            info = "no build"
-        link = quote(f"/{name}/{start}")
-        rows.append((info == "no build", f'<li><a href="{link}">{html.escape(name)}</a> <span>{info}</span></li>'))
-    rows.sort(key=lambda r: r[0])
-    title = f"Docs in {html.escape(workspace.name)}"
-    extra = demo_rows()
-    extra = f"<h2>Demos</h2><ul>{''.join(extra)}</ul>" if extra else ""
+    parts = []
+    for folder in folders:
+        rows = []
+        for page in marked(base / folder):
+            date = time.strftime("%Y-%m-%d %H:%M", time.localtime((page / MARKER).stat().st_mtime))
+            link = quote(f"/{page.relative_to(base)}/index.html")
+            rows.append(f'<li><div><a href="{link}">{html.escape(title(page))}</a>'
+                        f"<small>{html.escape(str(page.relative_to(base / folder)))}</small></div> <time>{date}</time></li>")
+        parts.append(f"<h2>{html.escape(folder)}</h2><ul>{''.join(rows) or '<li>nothing here</li>'}</ul>")
+    name = f"Docs in {html.escape(base.name)}"
     return (f'<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width">'
-            f"<title>{title}</title><style>{STYLE}</style><h1>{title}</h1>"
-            f"<ul>{''.join(r[1] for r in rows)}</ul>{extra}").encode()
+            f"<title>{name}</title><style>{STYLE}</style><h1>{name}</h1>{''.join(parts)}").encode()
 
 
 class Handler(http.server.SimpleHTTPRequestHandler):
     def __init__(self, *args):
-        super().__init__(*args, directory=str(root))
-
-    def translate_path(self, path):
-        in_demos = path.startswith("/demos/")
-        self.directory = str(demos if in_demos else root)
-        return super().translate_path(path.removeprefix("/demos") if in_demos else path)
+        super().__init__(*args, directory=str(base))
 
     def send_head(self):
-        if self.path.split("?")[0] != "/":
+        path = unquote(self.path.split("?")[0].split("#")[0])
+        if path != "/":
+            real = Path(self.translate_path(self.path)).resolve()
+            if not any(real.is_relative_to((base / f).resolve()) for f in folders):
+                self.send_error(404)
+                return None
             return super().send_head()
         body = index()
         self.send_response(200)

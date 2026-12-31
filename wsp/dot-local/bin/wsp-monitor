@@ -50,9 +50,9 @@ note memory "$(level "$v" "${limit_memory[@]}")" "memory: $v GB available"
 
 # New files directly in a workspace
 for ws in "${workspaces[@]}"; do
-	[[ -f $ws/claude/wsp.conf ]] || continue
+	[[ -f $ws/.wsp-hub/config ]] || continue
 	root_entries=()
-	. "$ws/claude/wsp.conf"
+	. "$ws/.wsp-hub/config"
 	(( ${#root_entries[@]} )) || continue
 	new=$(comm -13 <(printf '%s\n' "${root_entries[@]}" | sort) <(ls -A "$ws" | sort) | paste -sd' ')
 	[[ -z $new ]] && note "${ws##*/}" 0 "$ws: nothing new" || note "${ws##*/}:$new" 1 "new directly in $ws: $new. See the table in its CLAUDE.md"
