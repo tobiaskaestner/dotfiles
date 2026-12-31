@@ -4,11 +4,12 @@
 # direnv removes all of it again when the profile changes or the folder is left.
 #
 #   <workspace>/.wsp-hub/config            settings of the workspace
-#   <workspace>/claude/<profile>/profile   settings of the profile: checkout=<folder>,
-#                                          manifest=<folder> if west should use another one,
-#                                          or workon="<repository>...", see below
-#   <workspace>/claude/<profile>/bin       programs only for this profile (optional)
-#   <workspace>/claude/<profile>/requirements.txt  Python packages on top of .venv (optional)
+#   <workspace>/.wsp-hub/requirements.lock the packages of .venv
+#   <workspace>/.wsp-hub/profiles/<profile>/
+#      config            settings of the profile: checkout=<folder>, manifest=<folder> if west should use
+#                        another one, or workon="<repository>...", see below
+#      bin/              programs only for this profile (optional)
+#      requirements.txt  Python packages on top of .venv (optional)
 #
 # Variants of a profile have its notes, settings and Python environment, but a worktree and folders of
 # their own. wsp creates the worktree at the first use.
@@ -19,10 +20,11 @@
 # workon= are worktrees, all others are copies that share their data with those in <workspace> (btrfs). There,
 # checkout= is the main repository of the stream and manifest= the one whose west.yml is used. Its variants
 # have such a workspace, too. wsp creates it at the first use.
-# like=<profile>: starts where that one is, and uses its Python environment if it has none of its own.
+# like=<profile>: starts where that one is, and uses its bin/ and requirements.txt if it has none of its own.
 
+wsp_profile_dir() { echo "$1/.wsp-hub/profiles/$2"; } # <workspace> <stream>
 wsp_stream() { # <workspace> <profile>: the profile that a variant belongs to
-	if [[ ! -f $1/claude/$2/profile && $2 =~ ^(.+)-(review|demo-iteration-[0-9]+)$ ]]; then echo "${BASH_REMATCH[1]}"; else echo "$2"; fi
+	if [[ ! -f $(wsp_profile_dir "$1" "$2")/config && $2 =~ ^(.+)-(review|demo-iteration-[0-9]+)$ ]]; then echo "${BASH_REMATCH[1]}"; else echo "$2"; fi
 }
 wsp_variant_checkout() { # <variant> <checkout of its stream>: beside the other worktrees of the repository
 	case $2 in
@@ -44,15 +46,15 @@ use_wsp() {
 	[[ ${WS_PROFILE:-} == "$name:"* ]] || return 0
 	p=${WS_PROFILE#*:}
 	stream=$(wsp_stream "$ws" "$p")
-	dir=$ws/claude/$stream
-	watch_file "$dir/profile" "$dir/requirements.txt"
-	if [[ ! -f $dir/profile ]]; then
+	dir=$(wsp_profile_dir "$ws" "$stream")
+	watch_file "$dir/config" "$dir/requirements.txt"
+	if [[ ! -f $dir/config ]]; then
 		log_error "wsp: no profile '$p' in $ws"
 		return 1
 	fi
 	profile_env() { :; }
 	[[ ! -f .wsp-hub/config ]] || . .wsp-hub/config
-	. "$dir/profile"
+	. "$dir/config"
 	if [[ -n $workon ]]; then
 		space=$spaces/$p
 		checkout=$space/$checkout
@@ -114,7 +116,7 @@ use_wsp() {
 	# Python
 	venv=$ws/.venv env_of=$stream
 	[[ -z $like || -f $dir/requirements.txt ]] || env_of=$like
-	if [[ -f $ws/claude/$env_of/requirements.txt ]]; then
+	if [[ -f $(wsp_profile_dir "$ws" "$env_of")/requirements.txt ]]; then
 		if [[ -x $ws/.venvs/$env_of/bin/python ]]; then venv=$ws/.venvs/$env_of
 		else log_error "wsp: the Python environment is missing, using .venv. Run: wsp venv $env_of"; fi
 	fi
@@ -123,6 +125,7 @@ use_wsp() {
 	# A west that always works in the workspace of the profile
 	[[ -z $space ]] || PATH_add "$(dirname "$(readlink -f "${XDG_CONFIG_HOME:-$HOME/.config}/wsp/settings")")/shims"
 
+	[[ -z $like || -d $dir/bin ]] || dir=$(wsp_profile_dir "$ws" "$like")
 	[[ ! -d $dir/bin ]] || PATH_add "$dir/bin"
 	profile_env
 }

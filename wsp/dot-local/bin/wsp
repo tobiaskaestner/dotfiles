@@ -41,10 +41,10 @@ need_ws() { [[ -n $ws && -f $ws/.wsp-hub/config ]] || die "not in a workspace wi
 settings() { . "${XDG_CONFIG_HOME:-$HOME/.config}/wsp/settings"; }
 check() { # <profile>
 	[[ $1 =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] || die "'$1' is not a valid name"
-	[[ -f $ws/claude/$(wsp_stream "$ws" "$1")/profile ]] || die "no profile '$1' in $ws. Profiles: $(list | paste -sd' ')"
+	[[ -f $(profile_of "$1") ]] || die "no profile '$1' in $ws. Profiles: $(list | paste -sd' ')"
 }
 profile_of() { # <profile>: the file with its settings
-	echo "$ws/claude/$(wsp_stream "$ws" "$1")/profile"
+	echo "$(wsp_profile_dir "$ws" "$(wsp_stream "$ws" "$1")")/config"
 }
 has_space() { grep -q '^workon=' "$(profile_of "$1")"; } # <profile>: has a workspace of its own
 checkout_of() { # <profile>: its checkout, relative to the workspace
@@ -78,7 +78,7 @@ own_manifest_rev() { # <repository>: one ref manifest-rev for each worktree. Wes
 prepare_space() { # <profile> <stream> <bookmark of a demo>
 	local spaces='' shared=() workon='' manifest='' checkout='' like='' d base from=''
 	. "$ws/.wsp-hub/config"
-	. "$ws/claude/$2/profile"
+	. "$(profile_of "$2")"
 	base=$ws/$spaces/$1
 	[[ ! -f $base/.west/config ]] || return 0
 	[[ ! -e $base ]] || die "$base is not complete. Look at it, then: wsp remove $1"
@@ -106,9 +106,9 @@ prepare_space() { # <profile> <stream> <bookmark of a demo>
 list() {
 	local f p t d spaces=''
 	. "$ws/.wsp-hub/config"
-	for f in "$ws"/claude/*/profile; do
+	for f in "$(wsp_profile_dir "$ws" "")"*/config; do
 		[[ -f $f ]] || continue
-		p=${f%/profile}; p=${p##*/}
+		p=${f%/config}; p=${p##*/}
 		if has_space "$p"; then d=$ws/$spaces; else d=$(checkout_of "$p-review"); d=$ws/${d%/*}; fi
 		# Variants only if they have a worktree
 		for p in "$p" "$d/$p"-review "$d/$p"-demo-iteration-*; do
@@ -156,8 +156,9 @@ new() { # <profile> [<checkout>|--workspace|--like <profile>]
 	local p=${1:-} checkout=${2:-} like=${3:-} worktrees='' main=''
 	[[ $p =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ && $reserved != *" $p "* ]] || die "'$p' cannot be the name of a profile"
 	[[ $(wsp_stream "$ws" "$p") == "$p" ]] || die "'$p' needs no 'new': wsp $p creates it"
-	local dir=$ws/claude/$p
-	[[ ! -e $dir/profile ]] || die "the profile '$p' exists already"
+	local dir notes=$ws/claude/$p
+	dir=$(wsp_profile_dir "$ws" "$p")
+	[[ ! -e $dir/config ]] || die "the profile '$p' exists already"
 	. "$ws/.wsp-hub/config"
 	if [[ -z $checkout ]]; then
 		[[ -t 0 && -t 2 ]] || die "name the checkout, or --workspace, or --like <profile>"
@@ -170,20 +171,21 @@ new() { # <profile> [<checkout>|--workspace|--like <profile>]
 		has_space "$like" || die "'$like' has no workspace of its own (workon= in its profile)"
 		[[ $(wsp_stream "$ws" "$like") == "$like" ]] || die "'$like' is a variant, name its stream"
 		mkdir -p "$dir"
-		{ echo "# Profile for wsp, a workspace like the one of $like"; grep -E '^(workon|checkout|manifest)=' "$(profile_of "$like")"; echo "like=$like"; } > "$dir/profile"
+		{ echo "# Profile for wsp, a workspace like the one of $like"; grep -E '^(workon|checkout|manifest)=' "$(profile_of "$like")"; echo "like=$like"; } > "$dir/config"
 		checkout="a workspace like $like" ;;
 	--workspace|--worktree|"new workspace")
 		mkdir -p "$dir"
-		printf '# Profile for wsp, with a workspace of its own\nworkon="%s"\ncheckout=%s\n' "$main" "$main" > "$dir/profile"
+		printf '# Profile for wsp, with a workspace of its own\nworkon="%s"\ncheckout=%s\n' "$main" "$main" > "$dir/config"
 		checkout="a workspace of its own" ;;
 	*)
 		[[ -d $ws/$checkout ]] || die "no folder $ws/$checkout"
 		mkdir -p "$dir"
-		printf '# Profile for wsp\ncheckout=%s\n' "$checkout" > "$dir/profile" ;;
+		printf '# Profile for wsp\ncheckout=%s\n' "$checkout" > "$dir/config" ;;
 	esac
-	[[ -e $dir/keep ]] || printf '# Folders that must stay: path | until | why\n' > "$dir/keep"
-	[[ -e $dir/next-session.md ]] || printf '# %s: next session\n\nNew on %s. Checkout: %s.\n' "$p" "$(date +%F)" "$checkout" > "$dir/next-session.md"
-	echo "created: claude/$p (profile, keep, next-session.md), checkout $checkout" >&2
+	mkdir -p "$notes"
+	[[ -e $notes/keep ]] || printf '# Folders that must stay: path | until | why\n' > "$notes/keep"
+	[[ -e $notes/next-session.md ]] || printf '# %s: next session\n\nNew on %s. Checkout: %s.\n' "$p" "$(date +%F)" "$checkout" > "$notes/next-session.md"
+	echo "created: ${dir#"$ws"/}/config and claude/$p (keep, next-session.md), checkout $checkout" >&2
 }
 # --- profiles with a workspace of their own
 own_space() { [[ -n ${WSP_WORKON:-} ]] || die "only for a profile with a workspace of its own. Use: wsp run <profile> wsp $1"; }
@@ -306,7 +308,8 @@ remove() { # <profile>
 	echo "deleted: $base. Commits stay in the repositories in $ws, builds in their folder."
 }
 venv() { # <profile>
-	local dir=$ws/claude/$1 out=$ws/.venvs/$1 base=$ws/claude/requirements.lock
+	local dir out=$ws/.venvs/$1 base=$ws/.wsp-hub/requirements.lock
+	dir=$(wsp_profile_dir "$ws" "$1")
 	[[ -f $dir/requirements.txt ]] || die "'$1' has no requirements.txt, it uses .venv"
 	[[ -f $base ]] || die "the base list $base is missing"
 	[[ -d $out ]] || uv venv -q --python "$ws/.venv/bin/python" "$out"
@@ -355,7 +358,7 @@ run) need_ws; check "${1:?profile}"; [[ $# -gt 1 ]] || die "which command?"; pre
 show) need_ws; p=${1:-${WSP_PROFILE:-}}; [[ -n $p ]] || die "which profile?"; check "$p"
 	[[ -d $ws/$(checkout_of "$p") ]] || die "no worktree yet for '$p', it is created at the first use: wsp $p"
 	show "$p" ;;
-preview) need_ws; check "$1"; cat "$ws/claude/$(wsp_stream "$ws" "$1")/profile"; echo
+preview) need_ws; check "$1"; cat "$(profile_of "$1")"; echo
 	checkout=$(checkout_of "$1")
 	jj --no-pager --ignore-working-copy -R "$ws/$checkout" log --color=always -r 'ancestors(@, 6)' 2>/dev/null ||
 		git -C "$ws/$checkout" --no-pager log --color=always --oneline -6 ;;
