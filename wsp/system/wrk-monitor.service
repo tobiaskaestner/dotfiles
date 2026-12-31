@@ -1,0 +1,11 @@
+[Unit]
+Description=Check disk space and memory for the workspaces (only reports)
+
+[Service]
+Type=oneshot
+User=@USER@
+Environment=DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/@UID@/bus XDG_RUNTIME_DIR=/run/user/@UID@
+# Through bash: SELinux does not let systemd start a program from a home folder
+ExecStart=/usr/bin/bash @HOME@/.local/bin/wsp-monitor
+Nice=10
+IOSchedulingClass=idle

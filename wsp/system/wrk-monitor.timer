@@ -1,0 +1,9 @@
+[Unit]
+Description=Check disk space and memory every 10 minutes
+
+[Timer]
+OnActiveSec=10s
+OnUnitActiveSec=10min
+
+[Install]
+WantedBy=wrk.target

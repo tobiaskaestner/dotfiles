@@ -1,0 +1,89 @@
+# direnv part of wsp: "use wsp" as the last line of the .envrc of a workspace.
+#
+# Loads the profile that WS_PROFILE names ("<workspace>:<profile>", set by wsp).
+# direnv removes all of it again when the profile changes or the folder is left.
+#
+#   <workspace>/claude/wsp.conf            settings of the workspace
+#   <workspace>/claude/<profile>/profile   settings of the profile: checkout=<folder>,
+#                                          manifest=<folder> if west should use another one
+#   <workspace>/claude/<profile>/bin       programs only for this profile (optional)
+#   <workspace>/claude/<profile>/requirements.txt  Python packages on top of .venv (optional)
+
+use_wsp() {
+	local ws=$PWD name=${PWD##*/} p dir checkout='' manifest='' builds venv d
+	local builds_root tmp_root ccache_base ccache_size
+	. "${XDG_CONFIG_HOME:-$HOME/.config}/wsp/settings"
+	export WSP_ROOT=$ws WSP_ACTIVE="$name:-"
+	watch_file claude/wsp.conf
+
+	# No profile, or one of another workspace
+	[[ ${WS_PROFILE:-} == "$name:"* ]] || return 0
+	p=${WS_PROFILE#*:}
+	dir=$ws/claude/$p
+	watch_file "$dir/profile" "$dir/requirements.txt"
+	if [[ ! -f $dir/profile ]]; then
+		log_error "wsp: no profile '$p' in $ws"
+		return 1
+	fi
+	profile_env() { :; }
+	[[ ! -f claude/wsp.conf ]] || . claude/wsp.conf
+	. "$dir/profile"
+	if [[ -z $checkout || ! -d $ws/$checkout ]]; then
+		log_error "wsp: profile '$p': no checkout '$checkout'"
+		return 1
+	fi
+	manifest=${manifest:-$checkout}
+	export WSP_PROFILE=$p WSP_CHECKOUT=$ws/$checkout WSP_ACTIVE="$name:$p"
+
+	# Builds
+	if [[ -n ${WSP_NO_STICK:-} ]]; then
+		builds=$ws/builds/local/$p
+		WSP_ACTIVE+=" no-stick"
+		mkdir -p "$builds"
+	else
+		builds=$builds_root/$name/$p
+		if mountpoint -q "$builds_root"; then
+			mkdir -p "$builds"
+		else
+			log_error "wsp: the stick is not mounted, builds will fail. sudo systemctl start wrk.target"
+		fi
+	fi
+	export WSP_BUILDS=$builds
+
+	# Temporary files
+	if mkdir -p "$tmp_root/$name/$p" 2>/dev/null; then
+		export TMPDIR=$tmp_root/$name/$p
+	else
+		log_error "wsp: cannot create $tmp_root/$name/$p, temporary files go to /tmp"
+	fi
+
+	# west: the config of the workspace, with another manifest and default folders
+	local cache=$ws/.cache/wsp/$p new
+	mkdir -p "$cache"
+	new=$(mktemp "$cache/west.XXXXXX")
+	[[ ! -f .west/config ]] || cp .west/config "$new"
+	git config -f "$new" manifest.path "$manifest"
+	git config -f "$new" build.dir-fmt "$builds/{app}/{board}"
+	git config -f "$new" alias.twister "twister --outdir $builds/twister"
+	# west does not read the indented lines that git writes
+	{ echo "# Written by wsp, changes are lost. Change .west/config instead."; sed 's/^[[:space:]]*//' "$new"; } > "$new.2"
+	if cmp -s "$new.2" "$cache/west.config"; then rm "$new.2"; else mv "$new.2" "$cache/west.config"; fi
+	rm -f "$new"
+	export WEST_CONFIG_LOCAL=$cache/west.config
+
+	# Compiler cache: builds in different folders share their objects
+	export CCACHE_DIR=$ws/.cache/ccache CCACHE_MAXSIZE=$ccache_size
+	export CCACHE_BASEDIR=$ccache_base CCACHE_NOHASHDIR=1
+
+	# Python
+	venv=$ws/.venv
+	if [[ -f $dir/requirements.txt ]]; then
+		if [[ -x $ws/.venvs/$p/bin/python ]]; then venv=$ws/.venvs/$p
+		else log_error "wsp: the Python environment is missing, using .venv. Run: wsp venv $p"; fi
+	fi
+	export VIRTUAL_ENV=$venv
+	PATH_add "$venv/bin"
+
+	[[ ! -d $dir/bin ]] || PATH_add "$dir/bin"
+	profile_env
+}

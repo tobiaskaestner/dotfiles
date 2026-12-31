@@ -1,0 +1,35 @@
+#!/usr/bin/env bash
+# Hook for Claude Code (SessionStart, UserPromptSubmit, PostToolUse for Bash).
+# Tells a session its workspace profile at the start, and the warnings of wsp-monitor
+# once each time they change. Without a warning it does nothing.
+state=${XDG_STATE_HOME:-$HOME/.local/state}/wsp
+input=$(cat)
+event=$(jq -r '.hook_event_name // empty' <<< "$input")
+[[ $event == SessionStart || -e $state/warning ]] || exit 0
+
+. "${XDG_CONFIG_HOME:-$HOME/.config}/wsp/settings"
+dir=${CLAUDE_PROJECT_DIR:-$PWD} ws=''
+for w in "${workspaces[@]}"; do [[ $dir/ == "$w"/* ]] && ws=$w; done
+[[ -n $ws ]] || exit 0
+
+id=$(jq -r '.session_id // "none"' <<< "$input" | tr -cd 'A-Za-z0-9-')
+seen=${XDG_RUNTIME_DIR:-/tmp}/wsp-seen-$id
+text=''
+if [[ $event == SessionStart ]]; then
+	if [[ -n ${WSP_PROFILE:-} && ${WSP_ROOT:-} == "$ws" ]]; then
+		text="Workspace profile: $WSP_ACTIVE. Checkout $WSP_CHECKOUT, builds $WSP_BUILDS, temporary files ${TMPDIR:-/tmp}. For another profile: wsp run <profile> <command>."
+	else
+		text="No workspace profile is active in $ws. Before you build or test, ask the user which stream this session is for, then start each command with: wsp run <profile> <command>. Profiles: $(cd "$ws" && "$HOME/.local/bin/wsp" list | paste -sd' ')."
+	fi
+	[[ -n $(find "$state/status" -mmin -30 2>/dev/null) ]] || text+=" The monitor has not run in the last 30 minutes, check the disk space yourself before a big build."
+fi
+if [[ -e $state/warning ]] && ! cmp -s "$state/key" "$seen"; then
+	cp "$state/key" "$seen"
+	text+=${text:+$'\n'}"Warning of wsp-monitor:"$'\n'$(cat "$state/warning")
+	if grep -q '^Largest folders' "$state/warning"; then
+		text+=$'\n'"Space is low: delete the folders of your own stream in its builds that are not on its keep list (claude/<stream>/keep), and tell the user. Never delete demos or folders of other streams."
+	fi
+	if grep -q '^CRITICAL' "$state/warning"; then text+=$'\n'"CRITICAL: start no new build and ask the user."; fi
+fi
+[[ -n $text ]] || exit 0
+jq -n --arg e "$event" --arg t "$text" '{hookSpecificOutput: {hookEventName: $e, additionalContext: $t}}'

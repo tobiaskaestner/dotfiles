@@ -1,0 +1,91 @@
+#!/usr/bin/env bash
+# Check disk space, memory and the workspaces. It only reports, it never deletes.
+#
+#   wsp-monitor          one check, started every 10 minutes by wrk-monitor.timer
+#   wsp-monitor --show   the last result
+#
+# Limits: ~/.config/wsp/settings. Results in ~/.local/state/wsp:
+#   status    all values
+#   warning   only there when something is low; wsp-claude-hook shows it to the Claude sessions
+set -uo pipefail
+export LC_ALL=C
+. "${XDG_CONFIG_HOME:-$HOME/.config}/wsp/settings"
+state=${XDG_STATE_HOME:-$HOME/.local/state}/wsp
+mkdir -p "$state"
+if [[ ${1:-} == --show ]]; then cat "$state/status" "$state/warning" 2>/dev/null; exit 0; fi
+
+key='' status='' warn='' worst=0 full=0
+free_gb() { df -B1M --output=avail "$1" | awk 'NR==2 {printf "%.1f", $1/1024}'; }
+note() { # <name> <level 0..2> <text>
+	key+="$1=$2 "
+	(( $2 > worst )) && worst=$2
+	case $2 in
+	0) status+="ok        $3"$'\n' ;;
+	1) status+="low       $3"$'\n'; warn+="LOW: $3"$'\n' ;;
+	2) status+="critical  $3"$'\n'; warn+="CRITICAL: $3"$'\n' ;;
+	esac
+}
+level() { # <value> <low> <critical> [used]: 0, 1 or 2
+	awk -v v="$1" -v l="$2" -v c="$3" -v u="${4:-}" 'BEGIN {
+		if (u != "") { v = -v; l = -l; c = -c }
+		print (v < c) ? 2 : (v < l) ? 1 : 0 }'
+}
+
+# Space
+if mountpoint -q /wrk; then
+	v=$(free_gb /wrk); l=$(level "$v" "${limit_wrk[@]}"); note wrk "$l" "/wrk: $v GB free"; (( l )) && full=1
+else
+	note wrk 2 "/wrk is not mounted"
+fi
+if mountpoint -q "$builds_root"; then
+	v=$(free_gb "$builds_root"); l=$(level "$v" "${limit_builds[@]}"); note builds "$l" "stick $builds_root: $v GB free"; (( l )) && full=1
+else
+	note builds 1 "the stick is not mounted at $builds_root, builds fail. sudo systemctl start wrk.target"
+fi
+v=$(free_gb /); note root "$(level "$v" "${limit_root[@]}")" "system disk: $v GB free"
+v=$(df -B1M --output=used /tmp | awk 'NR==2 {printf "%.1f", $1/1024}')
+note tmp "$(level "$v" "${limit_tmp[@]}" used)" "/tmp (in memory): $v GB used"
+v=$(awk '/^MemAvailable/ {printf "%.1f", $2/1048576}' /proc/meminfo)
+note memory "$(level "$v" "${limit_memory[@]}")" "memory: $v GB available"
+
+# New files directly in a workspace
+for ws in "${workspaces[@]}"; do
+	[[ -f $ws/claude/wsp.conf ]] || continue
+	root_entries=()
+	. "$ws/claude/wsp.conf"
+	(( ${#root_entries[@]} )) || continue
+	new=$(comm -13 <(printf '%s\n' "${root_entries[@]}" | sort) <(ls -A "$ws" | sort) | paste -sd' ')
+	[[ -z $new ]] && note "${ws##*/}" 0 "$ws: nothing new" || note "${ws##*/}:$new" 1 "new directly in $ws: $new. See the table in its CLAUDE.md"
+done
+
+# The largest folders, only when space is low: this reads the whole tree
+if (( full )); then
+	kept=$(for ws in "${workspaces[@]}"; do cut -d'|' -f1 "$ws"/claude/*/keep 2>/dev/null | sed "s/[[:space:]]*$//; s|^\([^/#]\)|$ws/\1|"; done)
+	dirs=()
+	for ws in "${workspaces[@]}"; do dirs+=("$ws"/builds/*/* "$ws"/demos/*/* "$ws"/.cache/* "$ws"/.venvs/*); done
+	dirs+=("$builds_root"/*/*/* "$tmp_root"/*/*)
+	warn+="Largest folders:"$'\n'
+	while read -r size dir; do
+		k=''; [[ $dir != */demos/* ]] || k='  (demo, keep)'; grep -qxF "$dir" <<< "$kept" && k='  (on a keep list)'
+		warn+="  $size  $dir$k"$'\n'
+	done < <(for d in "${dirs[@]}"; do [[ -d $d ]] && printf '%s\0' "$d"; done |
+		timeout 300 xargs -0r du -xsBM 2>/dev/null | sort -rn | head -10)
+fi
+
+printf 'checked %s\n%s' "$(date '+%F %H:%M')" "$status" > "$state/status.new" && mv "$state/status.new" "$state/status"
+old=$(cat "$state/key" 2>/dev/null)
+echo "$key" > "$state/key"
+if [[ -n $warn ]]; then
+	printf '%s' "$warn" > "$state/warning.new" && mv "$state/warning.new" "$state/warning"
+else
+	rm -f "$state/warning"
+fi
+if [[ $key != "$old" ]]; then
+	if [[ -n $warn ]]; then
+		(( worst == 2 )) && u=critical || u=normal
+		notify-send -a wsp -u "$u" "Workspaces: $([[ $u == critical ]] && echo critical || echo low)" "$warn" 2>/dev/null
+	elif [[ -n $old ]]; then
+		notify-send -a wsp "Workspaces: all good again" "$status" 2>/dev/null
+	fi
+fi
+exit 0

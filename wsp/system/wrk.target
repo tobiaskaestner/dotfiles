@@ -1,0 +1,11 @@
+# sudo systemctl start wrk.target   mounts /wrk and the USB stick, empties /wrk/z/tmp (once
+# per boot) and starts the monitor. /wrk is required, everything else may fail.
+# Again after the stick was unplugged: the same command mounts it again.
+[Unit]
+Description=Workspaces: /wrk, USB stick for builds, temporary files, monitor
+Requires=wrk.mount
+After=wrk.mount
+Wants=wrk-z-builds.mount wrk-tmp-clean.service wrk-monitor.timer
+
+[Install]
+WantedBy=multi-user.target

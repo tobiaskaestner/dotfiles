@@ -1,0 +1,19 @@
+# Settings of wsp and wsp-monitor. Read by bash.
+
+# Where builds and temporary files go: <root>/<workspace>/<profile>
+builds_root=/wrk/z/builds   # USB stick
+tmp_root=/wrk/z/tmp         # emptied at every restart
+
+# Compiler cache: one per workspace, in <workspace>/.cache/ccache
+ccache_base=/wrk/z
+ccache_size=8G
+
+# Workspaces that the monitor watches
+workspaces=(/wrk/z/ws-b)
+
+# Limits of the monitor: "low critical" in GB. Free space, for tmp the used space.
+limit_wrk=(40 30)
+limit_builds=(25 10)
+limit_root=(15 8)
+limit_tmp=(1 2)
+limit_memory=(2 1)

@@ -55,6 +55,21 @@
 | `asv` | AstroNvim (`NVIM_APPNAME=nvim-astro`) |
 | `ksv` | Kickstart (`NVIM_APPNAME=nvim-kickstart`) |
 
+### Workspace Profiles
+
+Enter the workspace first (direnv), then choose the profile of a stream. The prompt shows the active one.
+
+| Command | Description |
+|---------|-------------|
+| `wsp` | Pick a profile with fzf |
+| `wsp <profile>` / `wsp -` | Switch to a profile / back to the plain workspace |
+| `wsp --no-stick <profile>` | The same, but build on the SSD, not on the USB stick |
+| `wsp run <profile> <command>` | Run one command in a profile |
+| `wsp new <profile>` | Create a profile, with a new worktree if you like |
+| `wsp show`, `wsp keep`, `wsp eject` | Settings, folders that must stay, unmount the stick |
+| `sudo systemctl start wrk.target` | Mount `/wrk` and the stick, start the monitor |
+| `wsp-monitor --show` | Last check of disk space and memory |
+
 ### Aliases — Config
 
 | Alias | Action |

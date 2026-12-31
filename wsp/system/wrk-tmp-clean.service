@@ -1,0 +1,15 @@
+[Unit]
+Description=Empty /wrk/z/tmp once after each restart
+Requires=wrk.mount
+After=wrk.mount
+# /run is empty after a restart
+ConditionPathExists=!/run/wrk-tmp-clean.done
+
+[Service]
+Type=oneshot
+User=@USER@
+# Never without the mounted disk
+ExecStartPre=/usr/bin/mountpoint -q /wrk
+ExecStartPre=/usr/bin/mkdir -p /wrk/z/tmp
+ExecStart=/usr/bin/find /wrk/z/tmp -xdev -mindepth 1 -delete
+ExecStartPost=+/usr/bin/touch /run/wrk-tmp-clean.done

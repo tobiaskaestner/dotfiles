@@ -6,7 +6,7 @@ scan_timeout     = 3000
 command_timeout  = 2000
 
 format = """
-$os$username$hostname$directory${custom.jj}$rust$golang$python$nodejs$cmd_duration
+$os$username$hostname${env_var.WSP_ACTIVE}$directory${custom.jj}$rust$golang$python$nodejs$cmd_duration
 $character"""
 
 # =============================================================================
@@ -33,6 +33,13 @@ show_always = true
 [hostname]
 ssh_only = false
 format   = "[@$hostname](bold yellow) "
+
+# =============================================================================
+# WORKSPACE PROFILE — set by wsp, "-" means no profile
+# =============================================================================
+
+[env_var.WSP_ACTIVE]
+format = "[$env_value](bold green) "
 
 # =============================================================================
 # DIRECTORY

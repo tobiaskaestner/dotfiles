@@ -1,0 +1,146 @@
+#!/usr/bin/env bash
+# Workspace profiles: one environment per stream of a workspace.
+#
+#   wsp [--no-stick] <profile>       switch in this terminal (zsh function, see conf.d/10-wsp.zsh)
+#   wsp -                            back to the plain workspace
+#   wsp run [--no-stick] <profile> <command>...   run one command in a profile
+#   wsp list                         profiles of this workspace, last used first
+#   wsp show [<profile>]             everything that a profile sets
+#   wsp new <profile> [<checkout>]   create a profile; without a checkout, wsp asks
+#   wsp venv <profile>               create or update the Python environment of a profile
+#   wsp keep                         folders that must stay, of all streams
+#   wsp eject                        unmount the USB stick
+#
+# --no-stick: build on the SSD, in builds/local/<profile> of the workspace.
+# How a profile looks: ~/.config/direnv/lib/wsp.sh
+set -euo pipefail
+
+die() { echo "wsp: $*" >&2; exit 1; }
+
+# The workspace: the next folder upwards with claude/wsp.conf
+ws=${PWD}
+while [[ ! -f $ws/claude/wsp.conf ]]; do
+	[[ $ws != / && -n $ws ]] || { ws=${WSP_ROOT:-}; break; }
+	ws=${ws%/*}; ws=${ws:-/}
+done
+reserved=" help list show run new venv keep eject check preview "
+
+need_ws() { [[ -n $ws && -f $ws/claude/wsp.conf ]] || die "not in a workspace with profiles"; name=${ws##*/}; }
+settings() { . "${XDG_CONFIG_HOME:-$HOME/.config}/wsp/settings"; }
+check() { # <profile>
+	[[ $1 =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] || die "'$1' is not a valid name"
+	[[ -f $ws/claude/$1/profile ]] || die "no profile '$1' in $ws. Profiles: $(list | paste -sd' ')"
+}
+list() {
+	local f p t
+	for f in "$ws"/claude/*/profile; do
+		[[ -f $f ]] || continue
+		p=${f%/profile}; p=${p##*/}
+		t=$(stat -c %Y "$ws/.cache/wsp/$p/used" 2>/dev/null || echo 0)
+		echo "$t $p"
+	done | sort -k1,1nr -k2 | cut -d' ' -f2-
+}
+used() { mkdir -p "$ws/.cache/wsp/$1"; touch "$ws/.cache/wsp/$1/used"; }
+run() { # <profile> <command>...
+	local p=$1; shift
+	used "$p"
+	local before=$PATH new err guard=() d
+	err=$(mktemp)
+	unset DIRENV_WATCHES
+	export WS_PROFILE=$name:$p
+	new=$(cd "$ws" && direnv export bash 2> "$err") || { cat "$err" >&2; rm -f "$err"; die "cannot load the profile '$p'"; }
+	# Only the errors, not the messages about loading
+	grep -E 'error|wsp:' "$err" >&2 || true
+	if grep -qE 'is blocked|no checkout|no profile' "$err"; then rm -f "$err"; exit 1; fi
+	rm -f "$err"
+	eval "$new"
+	# direnv resets PATH. Keep the folders that Claude Code has put there, such as its guard for rm.
+	while IFS= read -r d; do
+		[[ $d != "$HOME/.claude/"* || ":$PATH:" == *":$d:"* ]] || guard+=("$d")
+	done <<< "${before//:/$'\n'}"
+	for d in "${guard[@]}"; do PATH=$d:$PATH; done
+	exec "$@"
+}
+show() {
+	run "$1" env 2>&1 | grep -E '^(WSP_|WEST_|ZEPHYR_BASE|TMPDIR|CCACHE_|VIRTUAL_ENV|PATH=|[A-Z]+_BASE=|direnv: error)' |
+		sed -E 's/^(PATH=([^:]*:){4}).*/\1.../' | sort -u
+}
+ask_checkout() { # prints the folder, relative to the workspace
+	local worktrees='' main='' c choice
+	. "$ws/claude/wsp.conf"
+	choice=$({ echo "new worktree: $worktrees/$1"
+		for c in "$ws/$main" "$ws/$worktrees"/*/; do [[ -d $c ]] && c=${c%/} && echo "${c#"$ws"/}"; done
+	} | fzf --height 40% --reverse --prompt="checkout for $1 > ") || return 1
+	echo "$choice"
+}
+new() { # <profile> [<checkout>|--worktree]
+	local p=${1:-} checkout=${2:-} worktrees='' main=''
+	[[ $p =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ && $reserved != *" $p "* ]] || die "'$p' cannot be the name of a profile"
+	local dir=$ws/claude/$p
+	[[ ! -e $dir/profile ]] || die "the profile '$p' exists already"
+	. "$ws/claude/wsp.conf"
+	if [[ -z $checkout ]]; then
+		[[ -t 0 && -t 2 ]] || die "name the checkout, or --worktree for a new one"
+		checkout=$(ask_checkout "$p") || die "stopped, nothing created"
+	fi
+	if [[ $checkout == --worktree || $checkout == "new worktree: "* ]]; then
+		checkout=$worktrees/$p
+		if [[ ! -d $ws/$checkout ]]; then new_worktree "$p" "$ws/$checkout" >&2; fi
+	fi
+	[[ -d $ws/$checkout ]] || die "no folder $ws/$checkout"
+	mkdir -p "$dir"
+	printf '# Profile for wsp\ncheckout=%s\n' "$checkout" > "$dir/profile"
+	[[ -e $dir/keep ]] || printf '# Folders that must stay: path | until | why\n' > "$dir/keep"
+	[[ -e $dir/next-session.md ]] || printf '# %s: next session\n\nNew on %s. Checkout: `%s`.\n' "$p" "$(date +%F)" "$checkout" > "$dir/next-session.md"
+	echo "created: claude/$p (profile, keep, next-session.md), checkout $checkout" >&2
+}
+venv() { # <profile>
+	local dir=$ws/claude/$1 out=$ws/.venvs/$1 base=$ws/claude/requirements.lock
+	[[ -f $dir/requirements.txt ]] || die "'$1' has no requirements.txt, it uses .venv"
+	[[ -f $base ]] || die "the base list $base is missing"
+	[[ -d $out ]] || uv venv -q --python "$ws/.venv/bin/python" "$out"
+	# First the base exactly as it is, then only what the delta needs
+	uv pip install -q -p "$out/bin/python" --no-deps -r "$base"
+	uv pip install -p "$out/bin/python" -r "$dir/requirements.txt"
+	du -sh "$out"
+}
+keep() {
+	local f p
+	for f in "$ws"/claude/*/keep; do
+		[[ -f $f ]] || continue
+		p=${f%/keep}; p=${p##*/}
+		{ grep -vE '^[[:space:]]*(#|$)' "$f" || true; } | sed "s/^/$p | /"
+	done | column -t -s'|' -o'|'
+	echo "Always kept: $name/demos"
+}
+eject() {
+	settings
+	mountpoint -q "$builds_root" || die "the stick is not mounted"
+	local busy
+	busy=$(for p in /proc/[0-9]*; do
+		if readlink "$p/cwd" "$p"/fd/* 2>/dev/null | grep -q "^$builds_root"; then
+			echo "${p#/proc/} $(tr '\0' ' ' < "$p/cmdline" | cut -c1-80)"
+		fi
+	done)
+	[[ -z $busy ]] || die "still in use by:"$'\n'"$busy"
+	udisksctl unmount -b "$(findmnt -no SOURCE "$builds_root")" && echo "You can unplug the stick now."
+}
+
+cmd=${1:-help}; shift || true
+if [[ ${1:-} == --no-stick ]]; then export WSP_NO_STICK=1; shift; fi
+case $cmd in
+help|--help|-h) sed -n '2,/^set /{/^set /d;s/^# \{0,1\}//;p}' "$0" ;;
+list) need_ws; list ;;
+check) need_ws; check "${1:?profile}"; used "$1"; echo "$name:$1" ;;
+run) need_ws; check "${1:?profile}"; [[ $# -gt 1 ]] || die "which command?"; run "$@" ;;
+show) need_ws; p=${1:-${WSP_PROFILE:-}}; [[ -n $p ]] || die "which profile?"; check "$p"; show "$p" ;;
+preview) need_ws; check "$1"; cat "$ws/claude/$1/profile"; echo
+	checkout=$(sed -n 's/^checkout=//p' "$ws/claude/$1/profile")
+	jj --no-pager --ignore-working-copy -R "$ws/$checkout" log --color=always -r 'ancestors(@, 6)' 2>/dev/null ||
+		git -C "$ws/$checkout" --no-pager log --color=always --oneline -6 ;;
+new) need_ws; new "$@" ;;
+venv) need_ws; check "${1:?profile}"; venv "$1" ;;
+keep) need_ws; keep ;;
+eject) eject ;;
+*) die "unknown command '$cmd', see: wsp help" ;;
+esac

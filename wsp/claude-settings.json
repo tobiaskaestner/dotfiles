@@ -1,0 +1,16 @@
+{
+  "env": {
+    "CLAUDE_CODE_TMPDIR": "/wrk/z/tmp/claude"
+  },
+  "hooks": {
+    "SessionStart": [
+      { "hooks": [{ "type": "command", "command": "$HOME/.local/bin/wsp-claude-hook", "timeout": 5 }] }
+    ],
+    "UserPromptSubmit": [
+      { "hooks": [{ "type": "command", "command": "$HOME/.local/bin/wsp-claude-hook", "timeout": 5 }] }
+    ],
+    "PostToolUse": [
+      { "matcher": "Bash", "hooks": [{ "type": "command", "command": "$HOME/.local/bin/wsp-claude-hook", "timeout": 5 }] }
+    ]
+  }
+}

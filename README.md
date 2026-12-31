@@ -19,6 +19,7 @@ Each top-level directory is a stow package that mirrors the home directory struc
 | stow | `~/.stowrc` |
 | tmux | `~/.config/tmux/` |
 | yazi | `~/.config/yazi/` |
+| wsp | `~/.local/bin/wsp*`, `~/.config/wsp/`, `~/.config/direnv/lib/`, `~/.config/uv/`; system units: `sudo wsp/system/install.sh` |
 | zsh | `~/.zshrc`, `~/.zshenv`, `~/.config/zsh/` |
 
 ## Bootstrapping a new machine
@@ -43,6 +44,7 @@ This creates `~/.stowrc`, which configures all subsequent `stow` invocations to 
 
 ```bash
 stow alacritty bash ghostty git jj kitty lazygit mc starship tmux yazi zsh
+stow --no-folding wsp
 ```
 
 Stow will create symlinks from `~` into the repo. If a target file already exists and is not a symlink, stow will error — remove or back up the conflicting file first.

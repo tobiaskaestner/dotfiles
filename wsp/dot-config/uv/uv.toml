@@ -1,0 +1,2 @@
+# On the disk of the workspaces: environments there share their files with the cache.
+cache-dir = "/wrk/z/uv-cache"
