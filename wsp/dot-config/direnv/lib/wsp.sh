@@ -15,7 +15,7 @@
 #   <profile>-review             for reviews
 #   <profile>-demo-iteration-<n> the sources of a demo, builds go to <workspace>/demos/<profile>/iteration-<n>/apps
 #
-# A profile with workon= has a west workspace of its own, <workspace>/workspaces/<profile>: the repositories in
+# A profile with workon= has a west workspace of its own, <workspace>/ws/<profile>: the repositories in
 # workon= are worktrees, all others are copies that share their data with those in <workspace> (btrfs). There,
 # checkout= is the main repository of the stream and manifest= the one whose west.yml is used. Its variants
 # have such a workspace, too. wsp creates it at the first use.

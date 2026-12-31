@@ -1,10 +1,11 @@
 #!/usr/bin/env bash
-# Workspace profiles: one environment per stream of a workspace.
+# Workspace profiles: one environment per stream of a hub.
+# A hub is a folder with the shared repositories, the notes, and the west workspaces of the streams.
 #
 #   wsp [--no-stick] <profile>       switch in this terminal (zsh function, see conf.d/10-wsp.zsh)
-#   wsp -                            back to the plain workspace
+#   wsp -                            back to the hub without a profile
 #   wsp run [--no-stick] <profile> <command>...   run one command in a profile
-#   wsp list                         profiles of this workspace, last used first
+#   wsp list                         profiles of this hub, last used first
 #   wsp show [<profile>]             everything that a profile sets
 #   wsp new <profile> [<checkout>]   create a profile; without a checkout, wsp asks
 #   wsp update [<west arguments>]    west update, but leaves the repositories alone that you work on
@@ -19,7 +20,7 @@
 # own. The worktree is created at the first use, for a demo at the bookmark demo/<profile>/iteration-<n>.
 # update, workon: only for profiles with a workspace of their own (workon= in the profile). There,
 # "WSP_MANIFEST=<repository> west ..." uses the west.yml of another repository, for example bridle to build for a board.
-# --no-stick: build on the SSD, in builds/local/<profile> of the workspace.
+# --no-stick: build on the SSD, in builds/local/<profile> of the hub.
 # How a profile looks: ~/.config/direnv/lib/wsp.sh
 set -euo pipefail
 
