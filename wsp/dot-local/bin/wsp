@@ -9,8 +9,11 @@
 #   wsp new <profile> [<checkout>]   create a profile; without a checkout, wsp asks
 #   wsp venv <profile>               create or update the Python environment of a profile
 #   wsp keep                         folders that must stay, of all streams
+#   wsp serve-docs [<port>]          web server for the docs of all streams and demos, with a list
 #   wsp eject                        unmount the USB stick
 #
+# <profile>-review, <profile>-demo-iteration-<n>: the same stream with a worktree and a build folder of its
+# own. The worktree is created at the first use, for a demo at the bookmark demo/<profile>/iteration-<n>.
 # --no-stick: build on the SSD, in builds/local/<profile> of the workspace.
 # How a profile looks: ~/.config/direnv/lib/wsp.sh
 set -euo pipefail
@@ -23,21 +26,48 @@ while [[ ! -f $ws/claude/wsp.conf ]]; do
 	[[ $ws != / && -n $ws ]] || { ws=${WSP_ROOT:-}; break; }
 	ws=${ws%/*}; ws=${ws:-/}
 done
-reserved=" help list show run new venv keep eject check preview "
+reserved=" help list show run new venv keep eject serve-docs check preview "
 
 need_ws() { [[ -n $ws && -f $ws/claude/wsp.conf ]] || die "not in a workspace with profiles"; name=${ws##*/}; }
+. "${XDG_CONFIG_HOME:-$HOME/.config}/direnv/lib/wsp.sh"
 settings() { . "${XDG_CONFIG_HOME:-$HOME/.config}/wsp/settings"; }
 check() { # <profile>
 	[[ $1 =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] || die "'$1' is not a valid name"
-	[[ -f $ws/claude/$1/profile ]] || die "no profile '$1' in $ws. Profiles: $(list | paste -sd' ')"
+	[[ -f $ws/claude/$(wsp_stream "$ws" "$1")/profile ]] || die "no profile '$1' in $ws. Profiles: $(list | paste -sd' ')"
+}
+checkout_of() { # <profile>: its checkout, relative to the workspace
+	local s c main='' worktrees=''
+	s=$(wsp_stream "$ws" "$1")
+	. "$ws/claude/wsp.conf"
+	c=$(sed -n 's/^checkout=//p' "$ws/claude/$s/profile")
+	[[ $s == "$1" ]] || c=$(wsp_variant_checkout "$1" "$c")
+	echo "$c"
+}
+prepare() { # <profile>: create the worktree of a variant if it is missing
+	local s c repo mark=''
+	s=$(wsp_stream "$ws" "$1")
+	[[ $s != "$1" ]] || return 0
+	c=$ws/$(checkout_of "$1")
+	[[ ! -d $c ]] || return 0
+	repo=$ws/$(checkout_of "$s")
+	. "$ws/claude/wsp.conf"
+	[[ $1 != "$s"-demo-* ]] || mark=demo/$s/${1#"$s"-demo-}
+	echo "wsp: new worktree $c" >&2
+	new_worktree "$1" "$c" "$repo" "$mark" >&2 || die "cannot create $c"
 }
 list() {
-	local f p t
+	local f p t d
 	for f in "$ws"/claude/*/profile; do
 		[[ -f $f ]] || continue
 		p=${f%/profile}; p=${p##*/}
-		t=$(stat -c %Y "$ws/.cache/wsp/$p/used" 2>/dev/null || echo 0)
-		echo "$t $p"
+		d=$(checkout_of "$p-review"); d=$ws/${d%/*}
+		# Variants only if they have a worktree
+		for p in "$p" "$d/$p"-review "$d/$p"-demo-iteration-*; do
+			[[ $p != /* || -d $p ]] || continue
+			p=${p##*/}
+			t=$(stat -c %Y "$ws/.cache/wsp/$p/used" 2>/dev/null || echo 0)
+			echo "$t $p"
+		done
 	done | sort -k1,1nr -k2 | cut -d' ' -f2-
 }
 used() { mkdir -p "$ws/.cache/wsp/$1"; touch "$ws/.cache/wsp/$1/used"; }
@@ -76,6 +106,7 @@ ask_checkout() { # prints the folder, relative to the workspace
 new() { # <profile> [<checkout>|--worktree]
 	local p=${1:-} checkout=${2:-} worktrees='' main=''
 	[[ $p =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ && $reserved != *" $p "* ]] || die "'$p' cannot be the name of a profile"
+	[[ $(wsp_stream "$ws" "$p") == "$p" ]] || die "'$p' needs no 'new': wsp $p creates it"
 	local dir=$ws/claude/$p
 	[[ ! -e $dir/profile ]] || die "the profile '$p' exists already"
 	. "$ws/claude/wsp.conf"
@@ -113,6 +144,14 @@ keep() {
 	done | column -t -s'|' -o'|'
 	echo "Always kept: $name/demos"
 }
+serve_docs() { # [<port>]
+	local docs_start=index.html port=${1:-0} streams p
+	[[ $port =~ ^[0-9]+$ ]] || die "'$port' is not a port"
+	. "$ws/claude/wsp.conf"
+	mapfile -t streams < <(for p in "$ws"/claude/*/profile; do p=${p%/profile}; echo "${p##*/}"; done)
+	# Next to this file, also when only wsp has a link in ~/.local/bin
+	exec "$(dirname "$(readlink -f "$0")")/wsp-serve-docs" "$ws" "$docs_start" "$port" "${streams[@]}"
+}
 eject() {
 	settings
 	mountpoint -q "$builds_root" || die "the stick is not mounted"
@@ -131,16 +170,19 @@ if [[ ${1:-} == --no-stick ]]; then export WSP_NO_STICK=1; shift; fi
 case $cmd in
 help|--help|-h) sed -n '2,/^set /{/^set /d;s/^# \{0,1\}//;p}' "$0" ;;
 list) need_ws; list ;;
-check) need_ws; check "${1:?profile}"; used "$1"; echo "$name:$1" ;;
-run) need_ws; check "${1:?profile}"; [[ $# -gt 1 ]] || die "which command?"; run "$@" ;;
-show) need_ws; p=${1:-${WSP_PROFILE:-}}; [[ -n $p ]] || die "which profile?"; check "$p"; show "$p" ;;
-preview) need_ws; check "$1"; cat "$ws/claude/$1/profile"; echo
-	checkout=$(sed -n 's/^checkout=//p' "$ws/claude/$1/profile")
+check) need_ws; check "${1:?profile}"; prepare "$1"; used "$1"; echo "$name:$1" ;;
+run) need_ws; check "${1:?profile}"; [[ $# -gt 1 ]] || die "which command?"; prepare "$1"; run "$@" ;;
+show) need_ws; p=${1:-${WSP_PROFILE:-}}; [[ -n $p ]] || die "which profile?"; check "$p"
+	[[ -d $ws/$(checkout_of "$p") ]] || die "no worktree yet for '$p', it is created at the first use: wsp $p"
+	show "$p" ;;
+preview) need_ws; check "$1"; cat "$ws/claude/$(wsp_stream "$ws" "$1")/profile"; echo
+	checkout=$(checkout_of "$1")
 	jj --no-pager --ignore-working-copy -R "$ws/$checkout" log --color=always -r 'ancestors(@, 6)' 2>/dev/null ||
 		git -C "$ws/$checkout" --no-pager log --color=always --oneline -6 ;;
 new) need_ws; new "$@" ;;
-venv) need_ws; check "${1:?profile}"; venv "$1" ;;
+venv) need_ws; check "${1:?profile}"; venv "$(wsp_stream "$ws" "$1")" ;;
 keep) need_ws; keep ;;
+serve-docs) need_ws; serve_docs "$@" ;;
 eject) eject ;;
 *) die "unknown command '$cmd', see: wsp help" ;;
 esac

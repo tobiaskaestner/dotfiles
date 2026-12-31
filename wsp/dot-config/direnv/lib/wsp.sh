@@ -8,8 +8,25 @@
 #                                          manifest=<folder> if west should use another one
 #   <workspace>/claude/<profile>/bin       programs only for this profile (optional)
 #   <workspace>/claude/<profile>/requirements.txt  Python packages on top of .venv (optional)
+#
+# Variants of a profile have its notes, settings and Python environment, but a worktree and folders of
+# their own. wsp creates the worktree at the first use.
+#   <profile>-review             for reviews
+#   <profile>-demo-iteration-<n> the sources of a demo, builds go to <workspace>/demos/<profile>/iteration-<n>/apps
+
+wsp_stream() { # <workspace> <profile>: the profile that a variant belongs to
+	if [[ ! -f $1/claude/$2/profile && $2 =~ ^(.+)-(review|demo-iteration-[0-9]+)$ ]]; then echo "${BASH_REMATCH[1]}"; else echo "$2"; fi
+}
+wsp_variant_checkout() { # <variant> <checkout of its stream>: beside the other worktrees of the repository
+	case $2 in
+	"$main" | "$worktrees"/*) echo "$worktrees/$1" ;;
+	*/*) echo "${2%/*}/$1" ;;
+	*) echo "$1" ;;
+	esac
+}
 
 use_wsp() {
+	local main='' worktrees='' stream
 	local ws=$PWD name=${PWD##*/} p dir checkout='' manifest='' builds venv d
 	local builds_root tmp_root ccache_base ccache_size
 	. "${XDG_CONFIG_HOME:-$HOME/.config}/wsp/settings"
@@ -19,7 +36,8 @@ use_wsp() {
 	# No profile, or one of another workspace
 	[[ ${WS_PROFILE:-} == "$name:"* ]] || return 0
 	p=${WS_PROFILE#*:}
-	dir=$ws/claude/$p
+	stream=$(wsp_stream "$ws" "$p")
+	dir=$ws/claude/$stream
 	watch_file "$dir/profile" "$dir/requirements.txt"
 	if [[ ! -f $dir/profile ]]; then
 		log_error "wsp: no profile '$p' in $ws"
@@ -28,17 +46,21 @@ use_wsp() {
 	profile_env() { :; }
 	[[ ! -f claude/wsp.conf ]] || . claude/wsp.conf
 	. "$dir/profile"
+	[[ $stream == "$p" ]] || checkout=$(wsp_variant_checkout "$p" "$checkout")
 	if [[ -z $checkout || ! -d $ws/$checkout ]]; then
 		log_error "wsp: profile '$p': no checkout '$checkout'"
 		return 1
 	fi
 	manifest=${manifest:-$checkout}
-	export WSP_PROFILE=$p WSP_CHECKOUT=$ws/$checkout WSP_ACTIVE="$name:$p"
+	export WSP_PROFILE=$p WSP_STREAM=$stream WSP_CHECKOUT=$ws/$checkout WSP_ACTIVE="$name:$p"
 
 	# Builds
 	if [[ -n ${WSP_NO_STICK:-} ]]; then
 		builds=$ws/builds/local/$p
 		WSP_ACTIVE+=" no-stick"
+		mkdir -p "$builds"
+	elif [[ $stream != "$p" && $p == "$stream"-demo-* ]]; then
+		builds=$ws/demos/$stream/${p#"$stream"-demo-}/apps
 		mkdir -p "$builds"
 	else
 		builds=$builds_root/$name/$p
@@ -78,8 +100,8 @@ use_wsp() {
 	# Python
 	venv=$ws/.venv
 	if [[ -f $dir/requirements.txt ]]; then
-		if [[ -x $ws/.venvs/$p/bin/python ]]; then venv=$ws/.venvs/$p
-		else log_error "wsp: the Python environment is missing, using .venv. Run: wsp venv $p"; fi
+		if [[ -x $ws/.venvs/$stream/bin/python ]]; then venv=$ws/.venvs/$stream
+		else log_error "wsp: the Python environment is missing, using .venv. Run: wsp venv $stream"; fi
 	fi
 	export VIRTUAL_ENV=$venv
 	PATH_add "$venv/bin"
