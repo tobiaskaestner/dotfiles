@@ -1,0 +1,30 @@
+#!/usr/bin/env bash
+# west for a profile with a workspace of its own (see wsp help). It is in PATH before the real one.
+#  - It runs in this workspace, also when it is started in another folder, for example in ws-b or in a demo.
+#    Paths that exist there stay as they are, others are taken from the current folder.
+#  - "west update" becomes "wsp update", which leaves the repositories alone that you work on.
+#  - WSP_MANIFEST=<repository> uses the west.yml of another repository of the workspace, for this command.
+set -euo pipefail
+base=$WSP_WORKSPACE
+if [[ -n ${WSP_MANIFEST:-} ]]; then
+	[[ -f $base/$WSP_MANIFEST/west.yml ]] || { echo "west: no west.yml in $base/$WSP_MANIFEST" >&2; exit 1; }
+	conf=$base/.west/$WSP_MANIFEST.config
+	sed "/^\[manifest\]/,/^\[[^m]/s|^path = .*|path = $WSP_MANIFEST|" "$base/.west/config" > "$conf.$$"
+	mv "$conf.$$" "$conf"
+	export WEST_CONFIG_LOCAL=$conf
+fi
+if [[ $PWD/ != "$base"/* ]]; then
+	args=() before='' cmake=''
+	for a in "$@"; do
+		if [[ -z $cmake && $a != -* && $a != /* ]]; then
+			if [[ $PWD == "$WSP_ROOT" && -e $base/${a%%/*} ]]; then :
+			elif [[ -e $a || $before == -d || $before == --build-dir || $before == -O || $before == --outdir ]]; then a=$PWD/$a; fi
+		fi
+		[[ $a != -- ]] || cmake=1
+		before=$a; args+=("$a")
+	done
+	set -- "${args[@]}"
+	cd "$base"
+fi
+[[ ${1:-} != update || " $* " == *" --help "* || " $* " == *" -h "* ]] || { shift; exec wsp update "$@"; }
+exec "$VIRTUAL_ENV/bin/west" "$@"

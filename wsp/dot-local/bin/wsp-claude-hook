@@ -18,6 +18,7 @@ text=''
 if [[ $event == SessionStart ]]; then
 	if [[ -n ${WSP_PROFILE:-} && ${WSP_ROOT:-} == "$ws" ]]; then
 		text="Workspace profile: $WSP_ACTIVE. Checkout $WSP_CHECKOUT, builds $WSP_BUILDS, temporary files ${TMPDIR:-/tmp}. For another profile: wsp run <profile> <command>."
+		[[ -z ${WSP_WORKON:-} ]] || text+=" This profile has a workspace of its own: $WSP_WORKSPACE. Edit the repositories there ($WSP_WORKON), never those directly in $ws. west runs in this workspace, also when you start it in $ws."
 		notes=$ws/claude/${WSP_STREAM:-$WSP_PROFILE}/next-session.md
 		lines=$(wc -l 2>/dev/null < "$notes") || lines=0
 		(( lines <= ${limit_handoff:-100} )) || text+=" $notes has $lines lines, the limit is ${limit_handoff:-100}: before the end of this session, move older text to a history file in the same folder."

@@ -8,7 +8,7 @@
 #   wsp <profile>            switch to it
 #   wsp --no-stick <profile> the same, but build on the SSD, not on the stick
 #   wsp -                    back to the plain workspace
-#   wsp help                 other commands (new, run, show, venv, keep, serve-docs, eject)
+#   wsp help                 other commands (new, run, show, update, workon, remove, venv, keep, serve-docs, eject)
 #
 # The switch is only for this terminal. The program ~/.local/bin/wsp does the rest.
 
@@ -17,7 +17,7 @@ wsp() {
   local nostick= profile name
   if [[ $1 == --no-stick ]]; then nostick=1; shift; fi
   case ${1:-} in
-    help|--help|-h|list|show|run|new|venv|keep|serve-docs|eject)
+    help|--help|-h|list|show|run|new|update|workon|remove|venv|keep|serve-docs|eject)
       [[ -z $nostick ]] || set -- $1 --no-stick "${@:2}"
       command wsp "$@" || return
       [[ $1 == new && -z $CLAUDECODE ]] || return 0
@@ -49,7 +49,7 @@ if (( $+functions[compdef] )); then
     local -a profiles
     profiles=(${(f)"$(command wsp list 2>/dev/null)"})
     _alternative "profiles:profile:(${profiles})" \
-      'commands:command:(new run show venv keep serve-docs eject list help)'
+      'commands:command:(new run show update workon remove venv keep serve-docs eject list help)'
   }
   compdef _wsp wsp
 fi

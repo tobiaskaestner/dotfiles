@@ -5,7 +5,8 @@
 #
 #   <workspace>/claude/wsp.conf            settings of the workspace
 #   <workspace>/claude/<profile>/profile   settings of the profile: checkout=<folder>,
-#                                          manifest=<folder> if west should use another one
+#                                          manifest=<folder> if west should use another one,
+#                                          or workon="<repository>...", see below
 #   <workspace>/claude/<profile>/bin       programs only for this profile (optional)
 #   <workspace>/claude/<profile>/requirements.txt  Python packages on top of .venv (optional)
 #
@@ -13,6 +14,11 @@
 # their own. wsp creates the worktree at the first use.
 #   <profile>-review             for reviews
 #   <profile>-demo-iteration-<n> the sources of a demo, builds go to <workspace>/demos/<profile>/iteration-<n>/apps
+#
+# A profile with workon= has a west workspace of its own, <workspace>/workspaces/<profile>: the repositories in
+# workon= are worktrees, all others are copies that share their data with those in <workspace> (btrfs). There,
+# checkout= is the main repository of the stream and manifest= the one whose west.yml is used. Its variants
+# have such a workspace, too. wsp creates it at the first use.
 
 wsp_stream() { # <workspace> <profile>: the profile that a variant belongs to
 	if [[ ! -f $1/claude/$2/profile && $2 =~ ^(.+)-(review|demo-iteration-[0-9]+)$ ]]; then echo "${BASH_REMATCH[1]}"; else echo "$2"; fi
@@ -26,8 +32,8 @@ wsp_variant_checkout() { # <variant> <checkout of its stream>: beside the other 
 }
 
 use_wsp() {
-	local main='' worktrees='' stream
-	local ws=$PWD name=${PWD##*/} p dir checkout='' manifest='' builds venv d
+	local main='' worktrees='' stream workon='' space=''
+	local ws=$PWD name=${PWD##*/} spaces='' p dir checkout='' manifest='' builds venv d
 	local builds_root tmp_root ccache_base ccache_size
 	. "${XDG_CONFIG_HOME:-$HOME/.config}/wsp/settings"
 	export WSP_ROOT=$ws WSP_ACTIVE="$name:-"
@@ -46,13 +52,19 @@ use_wsp() {
 	profile_env() { :; }
 	[[ ! -f claude/wsp.conf ]] || . claude/wsp.conf
 	. "$dir/profile"
-	[[ $stream == "$p" ]] || checkout=$(wsp_variant_checkout "$p" "$checkout")
+	if [[ -n $workon ]]; then
+		space=$spaces/$p
+		checkout=$space/$checkout
+	elif [[ $stream != "$p" ]]; then
+		checkout=$(wsp_variant_checkout "$p" "$checkout")
+	fi
 	if [[ -z $checkout || ! -d $ws/$checkout ]]; then
 		log_error "wsp: profile '$p': no checkout '$checkout'"
 		return 1
 	fi
-	manifest=${manifest:-$checkout}
+	manifest=${manifest:-${checkout#"$space/"}}
 	export WSP_PROFILE=$p WSP_STREAM=$stream WSP_CHECKOUT=$ws/$checkout WSP_ACTIVE="$name:$p"
+	export WSP_WORKSPACE=$ws${space:+/$space} WSP_WORKON=$workon
 
 	# Builds
 	if [[ -n ${WSP_NO_STICK:-} ]]; then
@@ -80,8 +92,9 @@ use_wsp() {
 	fi
 
 	# west: the config of the workspace, with another manifest and default folders
-	local cache=$ws/.cache/wsp/$p new
+	local cache=$ws/.cache/wsp/$p new conf
 	mkdir -p "$cache"
+	if [[ -n $space ]]; then conf=$ws/$space/.west/config; else conf=$cache/west.config; fi
 	new=$(mktemp "$cache/west.XXXXXX")
 	[[ ! -f .west/config ]] || cp .west/config "$new"
 	git config -f "$new" manifest.path "$manifest"
@@ -89,9 +102,9 @@ use_wsp() {
 	git config -f "$new" alias.twister "twister --outdir $builds/twister"
 	# west does not read the indented lines that git writes
 	{ echo "# Written by wsp, changes are lost. Change .west/config instead."; sed 's/^[[:space:]]*//' "$new"; } > "$new.2"
-	if cmp -s "$new.2" "$cache/west.config"; then rm "$new.2"; else mv "$new.2" "$cache/west.config"; fi
+	if cmp -s "$new.2" "$conf"; then rm "$new.2"; else mv "$new.2" "$conf"; fi
 	rm -f "$new"
-	export WEST_CONFIG_LOCAL=$cache/west.config
+	export WEST_CONFIG_LOCAL=$conf
 
 	# Compiler cache: builds in different folders share their objects
 	export CCACHE_DIR=$ws/.cache/ccache CCACHE_MAXSIZE=$ccache_size
@@ -105,6 +118,8 @@ use_wsp() {
 	fi
 	export VIRTUAL_ENV=$venv
 	PATH_add "$venv/bin"
+	# A west that always works in the workspace of the profile
+	[[ -z $space ]] || PATH_add "$(dirname "$(readlink -f "${XDG_CONFIG_HOME:-$HOME/.config}/wsp/settings")")/shims"
 
 	[[ ! -d $dir/bin ]] || PATH_add "$dir/bin"
 	profile_env
