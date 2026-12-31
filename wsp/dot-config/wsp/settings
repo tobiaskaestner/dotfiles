@@ -17,3 +17,6 @@ limit_builds=(25 10)
 limit_root=(15 8)
 limit_tmp=(1 2)
 limit_memory=(2 1)
+
+# Lines of claude/<stream>/next-session.md. Above it, wsp-claude-hook tells the sessions of this stream
+limit_handoff=100

@@ -18,8 +18,12 @@ text=''
 if [[ $event == SessionStart ]]; then
 	if [[ -n ${WSP_PROFILE:-} && ${WSP_ROOT:-} == "$ws" ]]; then
 		text="Workspace profile: $WSP_ACTIVE. Checkout $WSP_CHECKOUT, builds $WSP_BUILDS, temporary files ${TMPDIR:-/tmp}. For another profile: wsp run <profile> <command>."
+		notes=$ws/claude/${WSP_STREAM:-$WSP_PROFILE}/next-session.md
+		lines=$(wc -l 2>/dev/null < "$notes") || lines=0
+		(( lines <= ${limit_handoff:-100} )) || text+=" $notes has $lines lines, the limit is ${limit_handoff:-100}: before the end of this session, move older text to a history file in the same folder."
 	else
 		text="No workspace profile is active in $ws. Before you build or test, ask the user which stream this session is for, then start each command with: wsp run <profile> <command>. Profiles: $(cd "$ws" && "$HOME/.local/bin/wsp" list | paste -sd' ')."
+		[[ ! -d $ws/claude/workspace ]] || text+=" Work on the workspace setup itself needs no profile: read claude/workspace/next-session.md."
 	fi
 	[[ -n $(find "$state/status" -mmin -30 2>/dev/null) ]] || text+=" The monitor has not run in the last 30 minutes, check the disk space yourself before a big build."
 fi
