@@ -9,7 +9,7 @@ ccache_base=/wrk/z
 ccache_size=8G
 
 # Workspaces that the monitor watches
-workspaces=(/wrk/z/ws-b)
+workspaces=(/wrk/z/hub-b)
 
 # Limits of the monitor: "low critical" in GB. Free space, for tmp the used space.
 limit_wrk=(40 30)

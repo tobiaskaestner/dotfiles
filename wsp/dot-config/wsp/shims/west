@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # west for a profile with a workspace of its own (see wsp help). It is in PATH before the real one.
-#  - It runs in this workspace, also when it is started in another folder, for example in ws-b or in a demo.
+#  - It runs in this workspace, also when it is started in another folder, for example in the hub or in a demo.
 #    Paths that exist there stay as they are, others are taken from the current folder.
 #  - "west update" becomes "wsp update", which leaves the repositories alone that you work on.
 #  - WSP_MANIFEST=<repository> uses the west.yml of another repository of the workspace, for this command.
