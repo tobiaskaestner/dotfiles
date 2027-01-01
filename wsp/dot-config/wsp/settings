@@ -13,6 +13,7 @@ workspaces=(/wrk/z/ws-b)
 
 # Limits of the monitor: "low critical" in GB. Free space, for tmp the used space.
 limit_wrk=(40 30)
+limit_meta=(5 2)             # btrfs: room for names, folders and links on /wrk. df does not show it
 limit_builds=(25 10)
 limit_root=(15 8)
 limit_tmp=(1 2)

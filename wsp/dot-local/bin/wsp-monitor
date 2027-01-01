@@ -25,6 +25,16 @@ note() { # <name> <level 0..2> <text>
 	2) status+="critical  $3"$'\n'; warn+="CRITICAL: $3"$'\n' ;;
 	esac
 }
+meta_gb() { # <folder>: what btrfs can still use for metadata: free in its blocks, and blocks not assigned yet
+	btrfs filesystem usage -b "$1" 2>/dev/null | tr ',' '\n' | awk -F: '
+		/Device unallocated/ {free = $2}
+		/Metadata ratio/ {ratio = $2}
+		/Global reserve/ {reserve = $2 + 0}
+		/^Metadata/ {meta = 1; next}
+		meta && /Size/ {sub(/.*Size:/, ""); size = $0; next}
+		/Used:/ && meta && !used {used = $2 + 0; meta = 0}
+		END {if (ratio && size) printf "%.1f", (size - used - reserve + free / ratio) / 1073741824}'
+}
 level() { # <value> <low> <critical> [used]: 0, 1 or 2
 	awk -v v="$1" -v l="$2" -v c="$3" -v u="${4:-}" 'BEGIN {
 		if (u != "") { v = -v; l = -l; c = -c }
@@ -34,6 +44,8 @@ level() { # <value> <low> <critical> [used]: 0, 1 or 2
 # Space
 if mountpoint -q /wrk; then
 	v=$(free_gb /wrk); l=$(level "$v" "${limit_wrk[@]}"); note wrk "$l" "/wrk: $v GB free"; (( l )) && full=1
+	v=$(meta_gb /wrk)
+	[[ -z $v ]] || note meta "$(level "$v" "${limit_meta[@]}")" "/wrk: $v GB for metadata (if low: sudo btrfs balance start -dusage=30 /wrk)"
 else
 	note wrk 2 "/wrk is not mounted"
 fi
