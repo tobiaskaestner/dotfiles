@@ -1,14 +1,14 @@
 #!/usr/bin/env bash
 # Workspace profiles: one environment per stream of a hub.
-# A hub is a folder with the shared repositories, the notes, and the west workspaces of the streams.
+# A hub is a folder with the notes and the west workspaces of the streams. Workspaces with a name that ends in
+# -main hold the repositories: nobody works there, the workspaces of the profiles are made from them.
 #
 #   wsp [--no-stick] <profile>       switch in this terminal (zsh function, see conf.d/10-wsp.zsh)
 #   wsp -                            back to the hub without a profile
 #   wsp run [--no-stick] <profile> <command>...   run one command in a profile
 #   wsp list                         profiles of this hub, last used first
 #   wsp show [<profile>]             everything that a profile sets
-#   wsp new <profile> [<checkout>]   create a profile; without a checkout, wsp asks
-#   wsp new <profile> --workspace    the same with a workspace of its own, at the main branch
+#   wsp new <profile> [<repository>] create a profile that works on a repository with a west.yml; without one, wsp asks
 #   wsp new <profile> --like <other> with the same repositories and commits as another profile, for example for an agent
 #   wsp update [<west arguments>]    west update, but leaves the repositories alone that you work on
 #   wsp workon <project>             work on one more repository of west, for example zephyr
@@ -18,9 +18,8 @@
 #   wsp serve-docs [<port>]          web server for the docs in the hub, with a list of all folders that have a file .serve-docs
 #   wsp eject                        unmount the USB stick
 #
-# <profile>-review, <profile>-demo-iteration-<n>: the same stream with a worktree and a build folder of its
-# own. The worktree is created at the first use, for a demo at the bookmark demo/<profile>/iteration-<n>.
-# update, workon: only for profiles with a workspace of their own (workon= in the profile). There,
+# <profile>-review, <profile>-demo-iteration-<n>: the same stream with a workspace and a build folder of its
+# own. A workspace is created at the first use, for a demo at the bookmark demo/<profile>/iteration-<n>.
 # "WSP_MANIFEST=<repository> west ..." uses the west.yml of another repository, for example bridle to build for a board.
 # --no-stick: build on the SSD, in builds/local/<profile> of the hub.
 # How a profile looks: ~/.config/direnv/lib/wsp.sh
@@ -46,26 +45,24 @@ check() { # <profile>
 profile_of() { # <profile>: the file with its settings
 	echo "$(wsp_profile_dir "$ws" "$(wsp_stream "$ws" "$1")")/config"
 }
-has_space() { grep -q '^workon=' "$(profile_of "$1")"; } # <profile>: has a workspace of its own
-checkout_of() { # <profile>: its checkout, relative to the workspace
-	local c main='' worktrees='' spaces=''
+here=$(dirname "$(readlink -f "$0")") # the other programs of wsp, also when only wsp has a link in ~/.local/bin
+space_of() { # <profile>: its workspace
+	local spaces=''
 	. "$ws/.wsp-hub/config"
-	c=$(sed -n 's/^checkout=//p' "$(profile_of "$1")")
-	if has_space "$1"; then c=$spaces/$1/$c
-	elif [[ $(wsp_stream "$ws" "$1") != "$1" ]]; then c=$(wsp_variant_checkout "$1" "$c"); fi
-	echo "$c"
+	echo "$ws/${spaces:?is missing in .wsp-hub/config}/$1"
 }
-prepare() { # <profile>: create its workspace, or the worktree of a variant, if it is missing
-	local s c mark=''
-	s=$(wsp_stream "$ws" "$1")
-	[[ $1 != "$s"-demo-* ]] || mark=demo/$s/${1#"$s"-demo-}
-	if has_space "$1"; then prepare_space "$1" "$s" "$mark"; return; fi
-	[[ $s != "$1" ]] || return 0
-	c=$ws/$(checkout_of "$1")
-	[[ ! -d $c ]] || return 0
-	. "$ws/.wsp-hub/config"
-	echo "wsp: new worktree $c" >&2
-	new_worktree "$1" "$c" "$ws/$(checkout_of "$s")" "$mark" >&2 || die "cannot create $c"
+checkout_of() { echo "$(space_of "$1")/$(sed -n 's/^checkout=//p' "$(profile_of "$1")")"; } # <profile>
+repository() { # <path in a workspace>: the repository in a main workspace
+	# If several have it, the one where somebody has worked: it has worktrees, or else branches
+	local d first='' branches=''
+	for d in "$(space_of "")"*-main/"$1"; do
+		[[ -d $d/.git ]] || continue
+		[[ -z $(ls -A "$d/.git/worktrees" 2>/dev/null) ]] || { echo "$d"; return; }
+		[[ -n $branches || -z $(git -C "$d" for-each-ref --format='%(refname:short)' refs/heads | grep -vx manifest-rev) ]] || branches=$d
+		first=${first:-$d}
+	done
+	[[ -n $first ]] || return 1
+	echo "${branches:-$first}"
 }
 own_manifest_rev() { # <repository>: one ref manifest-rev for each worktree. West uses the same name in all of them
 	local ref=refs/heads/manifest-rev old
@@ -75,33 +72,50 @@ own_manifest_rev() { # <repository>: one ref manifest-rev for each worktree. Wes
 	git -C "$1" symbolic-ref "$ref" refs/worktree/manifest-rev
 	[[ -z $old ]] || git -C "$1" update-ref "$ref" "$old"
 }
-prepare_space() { # <profile> <stream> <bookmark of a demo>
-	local spaces='' shared=() workon='' manifest='' checkout='' like='' d base from=''
-	. "$ws/.wsp-hub/config"
-	. "$(profile_of "$2")"
-	base=$ws/$spaces/$1
-	[[ ! -f $base/.west/config ]] || return 0
+prepare() { # <profile>: create its workspace if it is missing
+	local workon='' manifest='' checkout='' like='' stream mark='' base from='' d repo rev main
+	stream=$(wsp_stream "$ws" "$1")
+	[[ $1 != "$stream"-demo-* ]] || mark=demo/$stream/${1#"$stream"-demo-}
+	base=$(space_of "$1")
+	[[ ! -f $base/.west/config || -e $base/.west/incomplete ]] || return 0
 	[[ ! -e $base ]] || die "$base is not complete. Look at it, then: wsp remove $1"
-	for d in ${3:+$workon}; do
-		git -C "$ws/$d" rev-parse -q --verify "refs/heads/$3" > /dev/null || die "create the bookmark $3 in $d first"
-	done
-	echo "wsp: new workspace $base" >&2
-	mkdir -p "$base"
-	for d in "${shared[@]}"; do
-		[[ -d $ws/$d ]] || continue
-		cp -a --reflink=always "$ws/$d" "$base/$d" || die "cannot copy $d without using space, it needs btrfs"
-	done
-	clean_copies "$base"
-	# A review starts where the stream is, so that the repositories fit together
-	[[ $1 == "$2" ]] || like=$2
-	[[ -z $like || -n $3 || ! -f $ws/$spaces/$like/.west/config ]] || from="\"$like\"@-"
+	. "$ws/.wsp-hub/config"
+	. "$(profile_of "$stream")"
+	manifest=${manifest:-$checkout}
+	[[ -n $workon && " $workon " == *" $manifest "* ]] || die "workon= in the profile '$stream' must name $manifest, whose west.yml is used"
 	for d in $workon; do
-		new_worktree "$1" "$base/$d" "$ws/$d" "$3" "$from" >&2 || die "cannot create $base/$d"
-		own_manifest_rev "$ws/$d"
-		git -C "$base/$d" update-ref refs/heads/manifest-rev "$(git -C "$base/$d" rev-parse HEAD)"
+		repo=$(repository "$d") || die "no workspace *-main has the repository $d"
+		[[ -z $mark ]] || git -C "$repo" rev-parse -q --verify "refs/heads/$mark" > /dev/null || die "create the bookmark $mark in $d first"
 	done
-	mkdir "$base/.west"
-	cp "$ws/.west/config" "$base/.west/config"
+	repo=$(repository "$manifest") || die "no workspace *-main has the repository $manifest"
+	main=${repo%"/$manifest"}
+	echo "wsp: new workspace $base" >&2
+	mkdir -p "$base/.west"
+	touch "$base/.west/incomplete"
+	cp "$main/.west/config" "$base/.west/config"
+	# A review starts where the stream is, so that the repositories fit together
+	[[ $1 == "$stream" ]] || like=$stream
+	[[ -z $like || -n $mark || ! -f $(space_of "$like")/.west/config ]] || from="\"$like\"@-"
+	# The manifest repository first: its west.yml says at which commit the others have to be
+	for d in "$manifest" $workon; do
+		[[ ! -e $base/$d ]] || continue
+		repo=$(repository "$d") rev=$from
+		if [[ -z $rev && -z $mark && $d != "$manifest" ]]; then
+			rev=$("$ws/.venv/bin/python" "$here/wsp-projects" revision "$base" "$manifest" "$d")
+			[[ -z $rev ]] || git -C "$repo" cat-file -e "$rev^{commit}" 2>/dev/null || { echo "wsp: $d has no commit $rev, it starts on its main branch" >&2; rev=''; }
+		fi
+		mkdir -p "$(dirname "$base/$d")"
+		new_worktree "$1" "$base/$d" "$repo" "$mark" "$rev" >&2 || die "cannot create $base/$d"
+		own_manifest_rev "$repo"
+		git -C "$base/$d" update-ref refs/heads/manifest-rev "$(git -C "$base/$d" rev-parse HEAD)"
+		[[ $d != "$manifest" || -f $base/$d/$(git config -f "$base/.west/config" manifest.file || echo west.yml) ]] ||
+			die "$d has no manifest at this commit, so $base is not complete. Delete it with: wsp remove $1. Start from a profile that has one: wsp new <name> --like <profile>"
+	done
+	"$ws/.venv/bin/python" "$here/wsp-projects" fill "$(space_of "")" "$base" "$manifest" $workon || die "$base is not complete"
+	rm "$base/.west/incomplete"
+	echo "wsp: west update" >&2
+	"$here/wsp" run "$1" "$here/wsp" update --fetch smart > "$base/.west/update.log" 2>&1 ||
+		{ tail -5 "$base/.west/update.log" >&2; echo "wsp: the workspace is there, but not up to date. Later: wsp run $1 west update" >&2; }
 }
 list() {
 	local f p t d spaces=''
@@ -109,8 +123,8 @@ list() {
 	for f in "$(wsp_profile_dir "$ws" "")"*/config; do
 		[[ -f $f ]] || continue
 		p=${f%/config}; p=${p##*/}
-		if has_space "$p"; then d=$ws/$spaces; else d=$(checkout_of "$p-review"); d=$ws/${d%/*}; fi
-		# Variants only if they have a worktree
+		d=$ws/$spaces
+		# Variants only if they have a workspace
 		for p in "$p" "$d/$p"-review "$d/$p"-demo-iteration-*; do
 			[[ $p != /* || -d $p ]] || continue
 			p=${p##*/}
@@ -144,51 +158,40 @@ show() {
 	run "$1" env 2>&1 | grep -E '^(WSP_|WEST_|ZEPHYR_BASE|TMPDIR|CCACHE_|VIRTUAL_ENV|PATH=|[A-Z]+_BASE=|direnv: error)' |
 		sed -E 's/^(PATH=([^:]*:){4}).*/\1.../' | sort -u
 }
-ask_checkout() { # prints the folder, relative to the workspace
-	local worktrees='' main='' c choice
-	. "$ws/.wsp-hub/config"
-	choice=$({ echo "new workspace"
-		for c in "$ws/$main" "$ws/$worktrees"/*/; do [[ -d $c ]] && c=${c%/} && echo "${c#"$ws"/}"; done
-	} | fzf --height 40% --reverse --prompt="checkout for $1 > ") || return 1
-	echo "$choice"
+manifests() { # the repositories with a west.yml, one for each main workspace
+	local c
+	for c in "$(space_of "")"*-main/.west/config; do [[ ! -f $c ]] || git config -f "$c" manifest.path; done | sort -u
 }
-new() { # <profile> [<checkout>|--workspace|--like <profile>]
-	local p=${1:-} checkout=${2:-} like=${3:-} worktrees='' main=''
+new() { # <profile> [<repository>|--like <profile>]
+	local p=${1:-} repo=${2:-} like=${3:-} dir notes=$ws/claude/${1:-}
 	[[ $p =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ && $reserved != *" $p "* ]] || die "'$p' cannot be the name of a profile"
+	[[ $p != *-main ]] || die "names that end in -main are for the workspaces that hold the repositories"
 	[[ $(wsp_stream "$ws" "$p") == "$p" ]] || die "'$p' needs no 'new': wsp $p creates it"
-	local dir notes=$ws/claude/$p
 	dir=$(wsp_profile_dir "$ws" "$p")
 	[[ ! -e $dir/config ]] || die "the profile '$p' exists already"
-	. "$ws/.wsp-hub/config"
-	if [[ -z $checkout ]]; then
-		[[ -t 0 && -t 2 ]] || die "name the checkout, or --workspace, or --like <profile>"
-		checkout=$(ask_checkout "$p") || die "stopped, nothing created"
+	if [[ -z $repo ]]; then
+		[[ -t 0 && -t 2 ]] || die "name a repository ($(manifests | paste -sd' ')), or --like <profile>"
+		repo=$(manifests | fzf --height 40% --reverse --prompt="$p works on > ") || die "stopped, nothing created"
 	fi
-	case $checkout in
-	--like)
+	if [[ $repo == --like ]]; then
 		[[ -n $like ]] || die "like which profile?"
 		check "$like"
-		has_space "$like" || die "'$like' has no workspace of its own (workon= in its profile)"
 		[[ $(wsp_stream "$ws" "$like") == "$like" ]] || die "'$like' is a variant, name its stream"
 		mkdir -p "$dir"
-		{ echo "# Profile for wsp, a workspace like the one of $like"; grep -E '^(workon|checkout|manifest)=' "$(profile_of "$like")"; echo "like=$like"; } > "$dir/config"
-		checkout="a workspace like $like" ;;
-	--workspace|--worktree|"new workspace")
+		{ echo "# Profile for wsp, like $like"; grep -E '^(workon|checkout|manifest)=' "$(profile_of "$like")"; echo "like=$like"; } > "$dir/config"
+		repo="the same as $like"
+	else
+		manifests | grep -qxF "$repo" || die "no workspace *-main for the repository '$repo'. There are: $(manifests | paste -sd' ')"
 		mkdir -p "$dir"
-		printf '# Profile for wsp, with a workspace of its own\nworkon="%s"\ncheckout=%s\n' "$main" "$main" > "$dir/config"
-		checkout="a workspace of its own" ;;
-	*)
-		[[ -d $ws/$checkout ]] || die "no folder $ws/$checkout"
-		mkdir -p "$dir"
-		printf '# Profile for wsp\ncheckout=%s\n' "$checkout" > "$dir/config" ;;
-	esac
+		printf '# Profile for wsp\nworkon="%s"\ncheckout=%s\n' "$repo" "$repo" > "$dir/config"
+	fi
 	mkdir -p "$notes"
 	[[ -e $notes/keep ]] || printf '# Folders that must stay: path | until | why\n' > "$notes/keep"
-	[[ -e $notes/next-session.md ]] || printf '# %s: next session\n\nNew on %s. Checkout: %s.\n' "$p" "$(date +%F)" "$checkout" > "$notes/next-session.md"
-	echo "created: ${dir#"$ws"/}/config and claude/$p (keep, next-session.md), checkout $checkout" >&2
+	[[ -e $notes/next-session.md ]] || printf '# %s: next session\n\nNew on %s. Repository: %s.\n' "$p" "$(date +%F)" "$repo" > "$notes/next-session.md"
+	echo "created: ${dir#"$ws"/}/config and claude/$p (keep, next-session.md), repository $repo" >&2
 }
-# --- profiles with a workspace of their own
-own_space() { [[ -n ${WSP_WORKON:-} ]] || die "only for a profile with a workspace of its own. Use: wsp run <profile> wsp $1"; }
+# --- inside a profile
+own_space() { [[ -n ${WSP_WORKON:-} ]] || die "no profile is active. Use: wsp run <profile> wsp $1"; }
 real_west() { "$VIRTUAL_ENV/bin/west" "$@"; }
 kept=()
 detach() { # remove the temporary branches again
@@ -237,22 +240,24 @@ update() { # [<arguments of west update>]
 	(( ! ${#before[@]} )) || echo "wsp: not changed, you work on it: ${!before[*]}" >&2
 	return $rc
 }
-only_here() { # <copy> <shared repository>: branches and stashes that only the copy has
-	local ref c m
-	m=$(git -C "$1" rev-parse -q --verify refs/heads/manifest-rev || true)
-	{ git -C "$1" for-each-ref --format='%(refname) %(objectname)' refs/heads refs/stash; echo "HEAD $(git -C "$1" rev-parse HEAD)"; } |
+only_here() { # <copy> <repository>...: branches and stashes that only the copy has
+	local copy=$1 ref c m r; shift
+	m=$(git -C "$copy" rev-parse -q --verify refs/heads/manifest-rev || true)
+	{ git -C "$copy" for-each-ref --format='%(refname) %(objectname)' refs/heads refs/stash; echo "HEAD $(git -C "$copy" rev-parse HEAD)"; } |
 		while read -r ref c; do
-			[[ $c == "$m" || $ref == refs/heads/manifest-rev ]] || git -C "$2" cat-file -e "$c" 2>/dev/null || echo "$ref"
+			[[ $c != "$m" && $ref != refs/heads/manifest-rev ]] || continue
+			for r in "$@"; do ! git -C "$r" cat-file -e "$c" 2>/dev/null || continue 2; done
+			echo "$ref"
 		done
 }
 workon() { # <project>: name or folder
 	local path shared copy rev m tmp lost
 	cd "$WSP_WORKSPACE"
 	path=$(real_west list -f '{path}' "$1") || die "no project '$1'"
-	copy=$WSP_WORKSPACE/$path shared=$WSP_ROOT/$path
+	copy=$WSP_WORKSPACE/$path
 	[[ -d $copy ]] || die "$path is not in this workspace. First: wsp update"
 	[[ ! -f $copy/.git ]] || die "you work on $path already"
-	[[ -d $shared/.git ]] || die "no repository $shared"
+	shared=$(repository "$path") || die "no workspace *-main has the repository $path"
 	lost=$(only_here "$copy" "$shared" | grep -v '^HEAD$' || true)
 	[[ -z $lost ]] || die "$path has something that $shared does not have: $lost"
 	rev=$(git -C "$copy" rev-parse HEAD)
@@ -277,35 +282,50 @@ workon() { # <project>: name or folder
 	! declare -F after_workon > /dev/null || after_workon "$path"
 }
 removable() { # <.git of a repository in the workspace $BASE>: "ok", or what would get lost
-	local d=${1%/.git}; d=${d#"$BASE"/}
+	local d=${1%/.git} r in_main=(); d=${d#"$BASE"/}
+	for r in "$SPACES"*-main/"$d"; do [[ ! -d $r/.git ]] || in_main+=("$r"); done
 	if [[ -n $(git -C "$BASE/$d" status --porcelain 2>&1) ]]; then echo "$d: changes"
-	elif [[ ! -f $1 && -n $(only_here "$BASE/$d" "$HUB/$d") ]]; then echo "$d: commits that are only here"
+	elif [[ ! -f $1 && -n $(only_here "$BASE/$d" "${in_main[@]}") ]]; then echo "$d: commits that are only here"
 	else echo ok; fi
+}
+strangers() { # <workspace>: files and folders outside of its repositories
+	local base=$1 d r above=" . " entry rel repos
+	repos=$(cd "$base" && find . -maxdepth 6 -name .git -prune -printf '%h\n' | sed 's|^\./||' | sort)
+	while read -r d; do while [[ $d == */* ]]; do d=${d%/*}; above+="$d "; done; done <<< "$repos"
+	for d in $(tr ' ' '\n' <<< "$above" | sort -u); do
+		# A folder inside a repository is checked by Git
+		r=$d; while [[ $r != . ]] && ! grep -qxF "$r" <<< "$repos"; do [[ $r == */* ]] && r=${r%/*} || r=.; done
+		[[ $r == . ]] || continue
+		while read -r entry; do
+			rel=$entry; [[ $d == . ]] || rel=$d/$entry
+			[[ " .west .wsp-origin " == *" $rel "* || $above == *" $rel "* ]] && continue
+			grep -qxF "$rel" <<< "$repos" && continue
+			[[ -z $(find "$base/$rel" ! -type d -print -quit) ]] || echo "$rel: not made by wsp"
+		done < <(ls -A "$base/$d")
+	done
 }
 export -f only_here removable
 remove() { # <profile>
-	local spaces='' shared=() workon='' base d bad=() known total n=0
-	has_space "$1" || die "'$1' has no workspace of its own"
+	local spaces='' workon='' base d bad=() total n=0 repo
 	. "$ws/.wsp-hub/config"
-	. "$(profile_of "$1")"
-	base=$ws/$spaces/$1
+	. "$(profile_of "$(wsp_stream "$ws" "$1")")"
+	base=$(space_of "$1")
 	[[ -d $base ]] || die "no folder $base"
-	known=" ${shared[*]} $workon .west "
-	while read -r d; do [[ $known == *" $d "* ]] || bad+=("$d: not made by wsp"); done < <(ls -A "$base")
+	while read -r d; do [[ -z $d ]] || bad+=("$d"); done < <(strangers "$base")
 	# One line for each repository. If one is missing, the check was not complete.
 	total=$(find "$base" -maxdepth 6 -name .git -prune | wc -l)
 	while read -r d; do
 		n=$((n + 1))
 		[[ $d == ok ]] || bad+=("$d")
-	done < <(find "$base" -maxdepth 6 -name .git -prune -print0 | BASE=$base HUB=$ws xargs -0 -r -n 1 -P 8 bash -c 'removable "$1"' _)
+	done < <(find "$base" -maxdepth 6 -name .git -prune -print0 | BASE=$base SPACES=$(space_of "") xargs -0 -r -n 1 -P 8 bash -c 'removable "$1"' _)
 	(( n == total )) || bad+=("only $n of $total repositories checked")
 	if (( ${#bad[@]} )); then printf 'wsp: %s\n' "${bad[@]}" >&2; die "nothing deleted"; fi
 	for d in $workon; do
-		[[ ! -d $base/$d ]] || jj --no-pager --quiet -R "$ws/$d" workspace forget "$1"
+		[[ ! -d $base/$d/.jj ]] || jj --no-pager --quiet -R "$(repository "$d")" workspace forget "$1"
 	done
 	rm -rf "${base:?}"
-	for d in $workon "${shared[@]}"; do [[ ! -d $ws/$d/.git ]] || git -C "$ws/$d" worktree prune; done
-	echo "deleted: $base. Commits stay in the repositories in $ws, builds in their folder."
+	for repo in "$(space_of "")"*-main/{,*/,*/*/,*/*/*/}*/.git/worktrees; do [[ ! -d $repo ]] || git -C "${repo%/.git/worktrees}" worktree prune; done
+	echo "deleted: $base. Commits stay in the repositories of the *-main workspaces, builds in their folder."
 }
 venv() { # <profile>
 	local dir out=$ws/.venvs/$1 base=$ws/.wsp-hub/requirements.lock
@@ -332,8 +352,7 @@ serve_docs() { # [<port>]
 	[[ $port =~ ^[0-9]+$ ]] || die "'$port' is not a port"
 	. "$ws/.wsp-hub/config"
 	(( ${#docs_in[@]} )) || die ".wsp-hub/config does not say where docs are: docs_in=(<folder>...)"
-	# Next to this file, also when only wsp has a link in ~/.local/bin
-	exec "$(dirname "$(readlink -f "$0")")/wsp-serve-docs" "$port" "$ws" "${docs_in[@]}"
+	exec "$here/wsp-serve-docs" "$port" "$ws" "${docs_in[@]}"
 }
 eject() {
 	settings
@@ -356,12 +375,12 @@ list) need_ws; list ;;
 check) need_ws; check "${1:?profile}"; prepare "$1"; used "$1"; echo "$name:$1" ;;
 run) need_ws; check "${1:?profile}"; [[ $# -gt 1 ]] || die "which command?"; prepare "$1"; run "$@" ;;
 show) need_ws; p=${1:-${WSP_PROFILE:-}}; [[ -n $p ]] || die "which profile?"; check "$p"
-	[[ -d $ws/$(checkout_of "$p") ]] || die "no worktree yet for '$p', it is created at the first use: wsp $p"
+	[[ -d $(checkout_of "$p") ]] || die "no workspace yet for '$p', it is created at the first use: wsp $p"
 	show "$p" ;;
 preview) need_ws; check "$1"; cat "$(profile_of "$1")"; echo
 	checkout=$(checkout_of "$1")
-	jj --no-pager --ignore-working-copy -R "$ws/$checkout" log --color=always -r 'ancestors(@, 6)' 2>/dev/null ||
-		git -C "$ws/$checkout" --no-pager log --color=always --oneline -6 ;;
+	jj --no-pager --ignore-working-copy -R "$checkout" log --color=always -r 'ancestors(@, 6)' 2>/dev/null ||
+		git -C "$checkout" --no-pager log --color=always --oneline -6 ;;
 new) need_ws; new "$@" ;;
 venv) need_ws; check "${1:?profile}"; venv "$(wsp_stream "$ws" "$1")" ;;
 keep) need_ws; keep ;;

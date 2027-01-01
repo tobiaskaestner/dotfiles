@@ -6,36 +6,28 @@
 #   <workspace>/.wsp-hub/config            settings of the workspace
 #   <workspace>/.wsp-hub/requirements.lock the packages of .venv
 #   <workspace>/.wsp-hub/profiles/<profile>/
-#      config            settings of the profile: checkout=<folder>, manifest=<folder> if west should use
-#                        another one, or workon="<repository>...", see below
+#      config            settings of the profile:
+#                          workon="<repository>..."  the repositories you work on
+#                          checkout=<repository>     the main one of them
+#                          manifest=<repository>     the one whose west.yml is used, if not checkout
+#                          like=<profile>            starts where that one is, and uses its bin/ and requirements.txt
+#                                                    if it has none of its own
 #      bin/              programs only for this profile (optional)
 #      requirements.txt  Python packages on top of .venv (optional)
 #
-# Variants of a profile have its notes, settings and Python environment, but a worktree and folders of
-# their own. wsp creates the worktree at the first use.
+# Each profile has a west workspace of its own, <workspace>/<spaces>/<profile>. The repositories in workon= are
+# worktrees there, all others are copies that share their data with those in the *-main workspaces (btrfs). wsp
+# creates it at the first use. Variants have the notes, settings and Python environment of their profile, but a
+# workspace and folders of their own:
 #   <profile>-review             for reviews
 #   <profile>-demo-iteration-<n> the sources of a demo, builds go to <workspace>/demos/<profile>/iteration-<n>/apps
-#
-# A profile with workon= has a west workspace of its own, <workspace>/ws/<profile>: the repositories in
-# workon= are worktrees, all others are copies that share their data with those in <workspace> (btrfs). There,
-# checkout= is the main repository of the stream and manifest= the one whose west.yml is used. Its variants
-# have such a workspace, too. wsp creates it at the first use.
-# like=<profile>: starts where that one is, and uses its bin/ and requirements.txt if it has none of its own.
 
 wsp_profile_dir() { echo "$1/.wsp-hub/profiles/$2"; } # <workspace> <stream>
 wsp_stream() { # <workspace> <profile>: the profile that a variant belongs to
 	if [[ ! -f $(wsp_profile_dir "$1" "$2")/config && $2 =~ ^(.+)-(review|demo-iteration-[0-9]+)$ ]]; then echo "${BASH_REMATCH[1]}"; else echo "$2"; fi
 }
-wsp_variant_checkout() { # <variant> <checkout of its stream>: beside the other worktrees of the repository
-	case $2 in
-	"$main" | "$worktrees"/*) echo "$worktrees/$1" ;;
-	*/*) echo "${2%/*}/$1" ;;
-	*) echo "$1" ;;
-	esac
-}
-
 use_wsp() {
-	local main='' worktrees='' stream workon='' space='' like='' env_of
+	local stream workon='' space='' like='' env_of
 	local ws=$PWD name=${PWD##*/} spaces='' p dir checkout='' manifest='' builds venv d
 	local builds_root tmp_root ccache_base ccache_size
 	. "${XDG_CONFIG_HOME:-$HOME/.config}/wsp/settings"
@@ -55,19 +47,15 @@ use_wsp() {
 	profile_env() { :; }
 	[[ ! -f .wsp-hub/config ]] || . .wsp-hub/config
 	. "$dir/config"
-	if [[ -n $workon ]]; then
-		space=$spaces/$p
-		checkout=$space/$checkout
-	elif [[ $stream != "$p" ]]; then
-		checkout=$(wsp_variant_checkout "$p" "$checkout")
-	fi
-	if [[ -z $checkout || ! -d $ws/$checkout ]]; then
+	space=$spaces/$p
+	checkout=$space/$checkout
+	if [[ ! -d $ws/$checkout ]]; then
 		log_error "wsp: profile '$p': no checkout '$checkout'"
 		return 1
 	fi
 	manifest=${manifest:-${checkout#"$space/"}}
 	export WSP_PROFILE=$p WSP_STREAM=$stream WSP_CHECKOUT=$ws/$checkout WSP_ACTIVE="$name:$p"
-	export WSP_WORKSPACE=$ws${space:+/$space} WSP_WORKON=$workon
+	export WSP_WORKSPACE=$ws/$space WSP_WORKON=$workon
 
 	# Builds
 	if [[ -n ${WSP_NO_STICK:-} ]]; then
@@ -95,16 +83,15 @@ use_wsp() {
 	fi
 
 	# west: the config of the workspace, with another manifest and default folders
-	local cache=$ws/.cache/wsp/$p new conf
+	local cache=$ws/.cache/wsp/$p new conf=$ws/$space/.west/config
 	mkdir -p "$cache"
-	if [[ -n $space ]]; then conf=$ws/$space/.west/config; else conf=$cache/west.config; fi
 	new=$(mktemp "$cache/west.XXXXXX")
-	[[ ! -f .west/config ]] || cp .west/config "$new"
+	sed '/^# Written by wsp/d' "$conf" > "$new"
 	git config -f "$new" manifest.path "$manifest"
 	git config -f "$new" build.dir-fmt "$builds/{app}/{board}"
 	git config -f "$new" alias.twister "twister --outdir $builds/twister"
 	# west does not read the indented lines that git writes
-	{ echo "# Written by wsp, changes are lost. Change .west/config instead."; sed 's/^[[:space:]]*//' "$new"; } > "$new.2"
+	{ echo "# Written by wsp, changes are lost. Only other settings stay."; sed 's/^[[:space:]]*//' "$new"; } > "$new.2"
 	if cmp -s "$new.2" "$conf"; then rm "$new.2"; else mv "$new.2" "$conf"; fi
 	rm -f "$new"
 	export WEST_CONFIG_LOCAL=$conf
@@ -123,7 +110,7 @@ use_wsp() {
 	export VIRTUAL_ENV=$venv
 	PATH_add "$venv/bin"
 	# A west that always works in the workspace of the profile
-	[[ -z $space ]] || PATH_add "$(dirname "$(readlink -f "${XDG_CONFIG_HOME:-$HOME/.config}/wsp/settings")")/shims"
+	PATH_add "$(dirname "$(readlink -f "${XDG_CONFIG_HOME:-$HOME/.config}/wsp/settings")")/shims"
 
 	[[ -z $like || -d $dir/bin ]] || dir=$(wsp_profile_dir "$ws" "$like")
 	[[ ! -d $dir/bin ]] || PATH_add "$dir/bin"

@@ -1,0 +1,172 @@
+#!/usr/bin/env python3
+"""Fill a new west workspace with copies from the main workspaces of a hub. Called by wsp, needs the package west.
+
+  wsp-projects fill <spaces> <workspace> <manifest repository> [<repository you work on>...]
+  wsp-projects revision <workspace> <manifest repository> <path>
+
+fill: for each project of the manifest, take the repository with the same URL from a workspace in <spaces> with a
+name that ends in -main, best one at the same commit. The copy shares its data with the original (btrfs). What no
+main has, "west update" fetches later; only projects that are needed to read the manifest are fetched here.
+Writes <workspace>/.wsp-origin, for information only.
+revision: the commit that the manifest itself names for a project, or nothing.
+"""
+
+import os
+import re
+import shutil
+import subprocess
+import sys
+from concurrent.futures import ThreadPoolExecutor
+from datetime import date
+from pathlib import Path
+
+# The west of a profile looks at another workspace
+for name in ("WEST_CONFIG_LOCAL", "ZEPHYR_BASE"):
+    os.environ.pop(name, None)
+
+from west.manifest import ImportFlag, Manifest  # noqa: E402
+
+
+def git(repo, *args, check=True):
+    done = subprocess.run(["git", "-C", str(repo), *args], capture_output=True, text=True)
+    if check and done.returncode:
+        raise SystemExit(f"wsp: git {' '.join(args)} in {repo}: {done.stderr.strip()}")
+    return done.stdout.strip() if done.returncode == 0 else None
+
+
+def same_url(url):
+    """git@github.com:a/b.git and https://github.com/a/b are the same repository."""
+    url = re.sub(r"^\w+://", "", url.strip().rstrip("/"))
+    url = re.sub(r"^[^@/]*@", "", url)
+    return re.sub(r"\.git$", "", url.replace(":", "/", 1)).lower()
+
+
+def sources(spaces):
+    """URL -> repositories in the main workspaces, and path -> those without any URL. A worktree is no source, its repository is in another main."""
+    found = {}
+    for main in sorted(Path(spaces).glob("*-main")):
+        for root, dirs, _ in os.walk(main):
+            if len(Path(root).relative_to(main).parts) > 5:
+                dirs.clear()
+            if ".git" in dirs:
+                urls = (git(root, "config", "--get-regexp", r"^remote\..*\.url$", check=False) or "").splitlines()
+                for key in [same_url(u.split(" ", 1)[1]) for u in urls] or [str(Path(root).relative_to(main))]:
+                    found.setdefault(key, []).append(Path(root))
+            dirs[:] = [d for d in dirs if d not in (".git", ".jj", ".west")]
+            if (Path(root) / ".git").exists():
+                dirs.clear()
+    return found
+
+
+class Filler:
+    def __init__(self, spaces, base, workon):
+        self.base, self.workon, self.found, self.done = Path(base), workon, sources(Path(spaces).resolve()), {}
+
+    def place(self, project, fetch=False):
+        """Put the repository of a project into the workspace. Returns its folder, or None if west has to fetch it."""
+        path, target = project.path, self.base / project.path
+        if path in self.done:
+            pass
+        elif path in self.workon:
+            common = Path(git(target, "rev-parse", "--path-format=absolute", "--git-common-dir")).parent
+            self.done[path] = ("worktree", common)
+        else:
+            candidates = self.found.get(same_url(project.url)) or [
+                repo for repo in self.found.get(path, [])
+                if git(repo, "cat-file", "-e", f"{project.revision}^{{commit}}", check=False) is not None]
+            if not candidates:
+                self.done[path] = ("fetched", project.url)
+            else:
+                def rank(repo):
+                    head = git(repo, "rev-parse", "HEAD", check=False)
+                    has = git(repo, "cat-file", "-e", f"{project.revision}^{{commit}}", check=False) is not None
+                    return (head != project.revision, not has)
+                source = min(candidates, key=rank)
+                self.copy(source, target)
+                self.done[path] = ("copy", source)
+        if self.done[path][0] == "fetched" and not (target / ".git").exists():
+            if not fetch:
+                return None
+            target.mkdir(parents=True, exist_ok=True)
+            git(target, "init", "-q")
+            git(target, "remote", "add", project.remote_name, project.url)
+        return target
+
+    def copy(self, source, target):
+        target.parent.mkdir(parents=True, exist_ok=True)
+        done = subprocess.run(["cp", "-aT", "--reflink=always", source, target], capture_output=True, text=True)
+        if done.returncode:
+            raise SystemExit(f"wsp: cannot copy {source} without using space: {done.stderr.strip().splitlines()[-1]}")
+        # The copy is a repository of its own: no worktrees, no jj, no local changes of the original
+        shutil.rmtree(target / ".git/worktrees", ignore_errors=True)
+        shutil.rmtree(target / ".jj", ignore_errors=True)
+        if git(target, "symbolic-ref", "-q", "refs/heads/manifest-rev", check=False):
+            git(target, "symbolic-ref", "--delete", "refs/heads/manifest-rev")
+        # Local branches stay with the original, and so does work on them
+        git(target, "checkout", "-q", "--detach", check=False)
+        for ref in git(target, "for-each-ref", "--format=%(refname)", "refs/heads", "refs/stash").splitlines():
+            if ref != "refs/heads/manifest-rev":
+                git(target, "update-ref", "-d", ref)
+        # Compares the contents. Without it, checkout writes all files again and they share no data
+        git(target, "update-index", "-q", "--refresh", check=False)
+        git(target, "checkout", "-q", "--", ".")
+
+    def read(self, project, file):
+        """For west: the content of an imported manifest, at the revision that the importing one wants."""
+        repo, rev = self.place(project, fetch=True), project.revision
+        if git(repo, "cat-file", "-e", f"{rev}^{{commit}}", check=False) is None or not re.fullmatch(r"[0-9a-f]{40}", rev):
+            if git(repo, "fetch", "-q", project.url, rev, check=False) is not None:
+                rev = git(repo, "rev-parse", "FETCH_HEAD")
+            elif git(repo, "rev-parse", "-q", "--verify", "HEAD", check=False):
+                print(f"wsp: cannot fetch {rev} of {project.name}, using the commit of the main workspace", file=sys.stderr)
+                rev = "HEAD"
+            else:
+                raise SystemExit(f"wsp: cannot fetch {rev} of {project.name} from {project.url}")
+        if git(repo, "cat-file", "-t", f"{rev}:{file}", check=False) == "tree":
+            names = git(repo, "ls-tree", "--name-only", f"{rev}:{file}").splitlines()
+            return [git(repo, "show", f"{rev}:{file}/{n}") for n in sorted(names) if n.endswith((".yml", ".yaml"))]
+        return git(repo, "show", f"{rev}:{file}")
+
+
+def fill(spaces, base, manifest_repo, *workon):
+    filler = Filler(spaces, base, workon)
+    manifest = Manifest.from_topdir(topdir=base, importer=filler.read, import_flags=ImportFlag.FORCE_PROJECTS)
+    # The folder above first: a project can be inside another one
+    active = [p for p in manifest.projects[1:] if manifest.is_active(p)]
+    paths = {p.path for p in active}
+    inside = [p for p in active if any(str(parent) in paths for parent in Path(p.path).parents)]
+    with ThreadPoolExecutor(8) as pool:
+        list(pool.map(filler.place, [p for p in active if p not in inside]))
+    for project in sorted(inside, key=lambda p: p.path.count("/")):
+        filler.place(project)
+    # Repositories that you work on, also if the manifest does not name them
+    for path in workon:
+        if path not in filler.done:
+            common = git(Path(base) / path, "rev-parse", "--path-format=absolute", "--git-common-dir")
+            filler.done[path] = ("worktree", Path(common).parent)
+    lines = []
+    for path, (kind, source) in sorted(filler.done.items()):
+        if isinstance(source, Path):
+            source = source.relative_to(Path(spaces).resolve()) if source.is_relative_to(Path(spaces).resolve()) else source
+        commit = git(Path(base) / path, "rev-parse", "HEAD", check=False) or "-"
+        lines.append(f"{path} {kind} {source} {commit}\n")
+    Path(base, ".wsp-origin").write_text(
+        f"# Where wsp took the repositories from on {date.today()}: path, kind, source, commit at that time.\n"
+        "# For information only, never updated.\n" + "".join(lines))
+    kinds = [kind for kind, _ in filler.done.values()]
+    print(f"wsp: {kinds.count('copy')} copies, {kinds.count('worktree')} worktrees, "
+          f"{kinds.count('fetched')} that no main has", file=sys.stderr)
+
+
+def revision(base, manifest_repo, path):
+    manifest = Manifest.from_topdir(topdir=base, import_flags=ImportFlag.IGNORE_PROJECTS)
+    for project in manifest.projects[1:]:
+        if project.path == path:
+            print(project.revision)
+
+
+if __name__ == "__main__":
+    commands = {"fill": fill, "revision": revision}
+    if len(sys.argv) < 4 or sys.argv[1] not in commands:
+        raise SystemExit(__doc__)
+    commands[sys.argv[1]](*sys.argv[2:])
